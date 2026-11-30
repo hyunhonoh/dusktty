@@ -1,0 +1,52 @@
+# Builds dusktty.exe for Windows on demand (Actions → Windows build → Run workflow).
+# Nothing runs on push: a cold build takes a long while.
+name: Windows build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # Ghostty's sources and Zig's cache nest deep under the target folder; a short
+      # root keeps them under Windows' path length limit. On the checkout's drive,
+      # as the cache below names it relative to the checkout (D:\a\dusktty\dusktty).
+      CARGO_TARGET_DIR: D:\t
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # libghostty-vt is built from Ghostty's sources with Zig, the version the Mac
+      # build uses.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> ../../../t"
+
+      - run: cargo build --release
+
+      # The licenses go with the exe.
+      - run: |
+          Copy-Item LICENSE, THIRD_PARTY_LICENSES.html D:\t\release\
+          Copy-Item themes\LICENSE D:\t\release\THEMES_LICENSE
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dusktty-windows
+          path: |
+            D:\t\release\dusktty.exe
+            D:\t\release\LICENSE
+            D:\t\release\THIRD_PARTY_LICENSES.html
+            D:\t\release\THEMES_LICENSE
+          if-no-files-found: error
+
+      # After the upload, so a test written with the Mac in mind doesn't hold back the build.
+      - run: cargo test --release

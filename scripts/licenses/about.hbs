@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dusktty third-party licenses</title>
+<style>
+body { font: 14px/1.5 -apple-system, "Segoe UI", sans-serif; max-width: 900px; margin: 2em auto; padding: 0 1em; }
+pre { white-space: pre-wrap; background: #f6f6f6; padding: 1em; font-size: 12px; }
+li { margin: 0.1em 0; }
+</style>
+</head>
+<body>
+<h1>Third-party licenses</h1>
+<p>dusktty includes the software below. Each part keeps its own license.</p>
+
+<h2>Built from source with Zig (libghostty-vt)</h2>
+<ul>
+<li><a href="https://github.com/ghostty-org/ghostty">Ghostty</a>: MIT, Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors</li>
+<li><a href="https://github.com/simdutf/simdutf">simdutf</a>: MIT (dual MIT / Apache-2.0), Copyright 2021 The simdutf authors</li>
+<li><a href="https://github.com/google/highway">Highway</a>: Apache-2.0 (dual Apache-2.0 / BSD-3-Clause), Copyright Google LLC</li>
+<li><a href="https://github.com/google/wuffs">Wuffs</a>: Apache-2.0 (dual Apache-2.0 / MIT), Copyright The Wuffs Authors</li>
+<li><a href="https://github.com/jacobsandlund/uucode">uucode</a>: MIT, Copyright (c) Jacob Sandlund</li>
+<li><a href="https://github.com/ziglang/zig">Zig</a> standard library and compiler_rt: MIT, Copyright (c) Zig contributors</li>
+</ul>
+<p>Their license texts are the MIT and Apache-2.0 texts below.</p>
+
+<h2>Built-in themes</h2>
+<p>The 14 bundled color themes come from iTerm2-Color-Schemes (MIT, Copyright (c) 2011 Mark Badolato); TokyoNight is
+Apache-2.0. Each theme and its license is listed in <code>themes/README.md</code>, and the texts are in
+<code>THEMES_LICENSE</code> next to this file (<code>themes/LICENSE</code> in the source).</p>
+
+<h2>MPL-2.0</h2>
+<p>The crates under the Mozilla Public License 2.0 below are used unmodified; their source is on crates.io and in
+the repositories linked.</p>
+
+<h2>Rust crates</h2>
+<ul>
+{{#each overview}}
+<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+
+{{#each licenses}}
+<h3 id="{{id}}">{{name}}</h3>
+<ul>
+{{#each used_by}}
+<li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>
