@@ -1,0 +1,50 @@
+[package]
+name = "dusktty"
+version = "0.1.1"
+edition = "2021"
+description = "A terminal for the Mac and Windows"
+license = "MIT"
+publish = false
+
+[dependencies]
+# libghostty-vt 1.0.2 (Ghostty tag vt-1.0.2). The crates.io release (0.2.2) predates vt-1.0.
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de" }
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+# For hashed known_hosts lines, as russh reads them (same versions).
+data-encoding = "2.11.1"
+# Already in the tree; for the Downloads folder where the system keeps it (moved to D:\ or OneDrive on Windows).
+dirs = "=5.0.1"
+hmac = "0.13.0"
+libc = "0.2.191"
+portable-pty = "=0.9.0"
+russh-sftp = "=3.0.1"
+russh = { version = "=0.65.4", default-features = false, features = ["ring", "rsa", "flate2", "des", "dsa"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha1 = "0.11.0"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "net", "time", "fs", "io-util"] }
+
+[build-dependencies]
+# Puts the icon and version info into dusktty.exe.
+winresource = { version = "=0.1.34", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already in the tree through GPUI; for hiding the mouse pointer while typing.
+objc = "0.2.7"
+# Also already in the tree; for the completion handlers of system notifications.
+block = "0.1.6"
+
+[target.'cfg(windows)'.dependencies]
+# Already in the tree through GPUI; for the window's IME (English at start).
+raw-window-handle = "=0.6.2"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+
+# libghostty built for debugging checks every page on each new line and can't keep up
+# with real output; the rest of a dev build stays debuggable.
+[profile.dev.package.libghostty-vt-sys]
+debug = false
+opt-level = 3

@@ -1,0 +1,68 @@
+<p align="center">
+  <img src="assets/icon-512.png" width="128" height="128" alt="dusktty icon">
+</p>
+
+<h1 align="center">dusktty</h1>
+
+<p align="center">
+  A Mac-first terminal built on Ghostty's terminal core.<br>
+  Tabs and splits, a command palette, Ghostty config and themes, and built-in SSH in one window.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-12%2B-lightgrey" alt="macOS 12 or later">
+  <img src="https://img.shields.io/badge/Windows-preview-lightgrey" alt="Windows preview">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
+</p>
+
+<p align="center">
+  <a href="README.md">한국어</a> · <b>English</b>
+</p>
+
+## Features
+
+- **Tabs and splits**: drag tabs to reorder, double-click to name one, drag a divider to resize, zoom a pane.
+- **Command palette**: every action by name (the Korean interface also finds English names). Search and a settings window too.
+- **Ghostty compatible**: reads your Ghostty config, with dusktty's own config on top. Every Ghostty theme when Ghostty is installed, 14 built in otherwise. `theme = light:A,dark:B` follows light and dark mode.
+- **Layouts and restore**: save a window's layout by name and open it with `--layout=name`. The windows, tabs, splits and working folders you quit with come back next time (not the programs that were running).
+- **Built-in SSH**: `~/.ssh/config`, jump hosts, tunnels (from the config, or on the spot with "Forward a Port" in the palette). More tabs and splits over one connection; files dropped on a pane go to the server, and the palette downloads. Old servers (DSA keys, SHA-1, CBC) work too.
+- **Command line**: `-e command`, `--key=value`, and PuTTY-style addresses `[-l user] [-pw password] [-P port] [user@]host` (the password stays in memory).
+- **Small things**: English input at start, secure keyboard entry while a password is asked for (Mac), a check before risky multi-line pastes, ⌘-click links (Ctrl+click on Windows).
+- **Languages**: English and Korean. Add a language pack as `~/.config/dusktty/lang/<code>.json`.
+
+## Install
+
+On the Mac, build from source. You need Rust and [Zig](https://ziglang.org) 0.17.
+libghostty isn't distributed as a ready-made library yet, so the build fetches Ghostty's source (vt-1.0.2) and
+compiles its terminal core with Zig. The first build takes a while.
+
+```sh
+git clone https://github.com/hyunhonoh/dusktty && cd dusktty
+scripts/bundle.sh                # target/release/dusktty.app → move it to Applications
+```
+
+**Windows is a preview.** Download the zip from [Releases](https://github.com/hyunhonoh/dusktty/releases) and run
+`dusktty.exe` (unsigned, so SmartScreen warns). To build it yourself, run `cargo build --release` on Windows. The default shell is cmd;
+`command = wsl.exe ~` in the config opens new panes in WSL. Quit with Ctrl+Shift+Q.
+
+## Shortcuts
+
+| Action | Mac | Windows |
+|---|---|---|
+| New tab / window | ⌘T / ⌘N | Ctrl+Shift+T / N |
+| Split right / down | ⌘D / ⌘⇧D | Alt+Shift+= / - |
+| Close pane | ⌘W | Ctrl+Shift+W |
+| Command palette | ⌘⇧P | Ctrl+Shift+P |
+| Connect / open layout | ⌘⇧O / ⌘⇧L | Ctrl+Shift+O / L |
+| Find | ⌘F | Ctrl+Shift+F |
+| Settings | ⌘, | Ctrl+, |
+
+The full list and the design are in [DESIGN.md](DESIGN.md) (Korean).
+
+## Settings
+
+`~/.config/dusktty/config`, in Ghostty's format (`key = value`). The settings window changes it too.
+
+## License
+
+MIT. Bundled themes: [themes/LICENSE](themes/LICENSE). Libraries included: [THIRD_PARTY_LICENSES.html](THIRD_PARTY_LICENSES.html).
