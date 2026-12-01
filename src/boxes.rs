@@ -26,8 +26,7 @@ pub struct Rect {
 }
 
 /// The lines of a character, toward the top, right, bottom and left. Rounded corners
-/// are drawn square; mixed light and heavy or single and double ones, and diagonals,
-/// are left to the font.
+/// are drawn square; diagonals are left to the font.
 fn arms(c: char) -> Option<[Arm; 4]> {
     Some(match c {
         '─' => [N, L, N, L],
@@ -60,6 +59,56 @@ fn arms(c: char) -> Option<[Arm; 4]> {
         '╹' => [H, N, N, N],
         '╺' => [N, H, N, N],
         '╻' => [N, N, H, N],
+        '┍' => [N, H, L, N],
+        '┎' => [N, L, H, N],
+        '┑' => [N, N, L, H],
+        '┒' => [N, N, H, L],
+        '┕' => [L, H, N, N],
+        '┖' => [H, L, N, N],
+        '┙' => [L, N, N, H],
+        '┚' => [H, N, N, L],
+        '┝' => [L, H, L, N],
+        '┞' => [H, L, L, N],
+        '┟' => [L, L, H, N],
+        '┠' => [H, L, H, N],
+        '┡' => [H, H, L, N],
+        '┢' => [L, H, H, N],
+        '┥' => [L, N, L, H],
+        '┦' => [H, N, L, L],
+        '┧' => [L, N, H, L],
+        '┨' => [H, N, H, L],
+        '┩' => [H, N, L, H],
+        '┪' => [L, N, H, H],
+        '┭' => [N, L, L, H],
+        '┮' => [N, H, L, L],
+        '┯' => [N, H, L, H],
+        '┰' => [N, L, H, L],
+        '┱' => [N, L, H, H],
+        '┲' => [N, H, H, L],
+        '┵' => [L, L, N, H],
+        '┶' => [L, H, N, L],
+        '┷' => [L, H, N, H],
+        '┸' => [H, L, N, L],
+        '┹' => [H, L, N, H],
+        '┺' => [H, H, N, L],
+        '┽' => [L, L, L, H],
+        '┾' => [L, H, L, L],
+        '┿' => [L, H, L, H],
+        '╀' => [H, L, L, L],
+        '╁' => [L, L, H, L],
+        '╂' => [H, L, H, L],
+        '╃' => [H, L, L, H],
+        '╄' => [H, H, L, L],
+        '╅' => [L, L, H, H],
+        '╆' => [L, H, H, L],
+        '╇' => [H, H, L, H],
+        '╈' => [L, H, H, H],
+        '╉' => [H, L, H, H],
+        '╊' => [H, H, H, L],
+        '╼' => [N, H, N, L],
+        '╽' => [L, N, H, N],
+        '╾' => [N, L, N, H],
+        '╿' => [H, N, L, N],
         '═' => [N, D, N, D],
         '║' => [D, N, D, N],
         '╔' => [N, D, D, N],
@@ -71,6 +120,24 @@ fn arms(c: char) -> Option<[Arm; 4]> {
         '╦' => [N, D, D, D],
         '╩' => [D, D, N, D],
         '╬' => [D, D, D, D],
+        '╒' => [N, D, L, N],
+        '╓' => [N, L, D, N],
+        '╕' => [N, N, L, D],
+        '╖' => [N, N, D, L],
+        '╘' => [L, D, N, N],
+        '╙' => [D, L, N, N],
+        '╛' => [L, N, N, D],
+        '╜' => [D, N, N, L],
+        '╞' => [L, D, L, N],
+        '╟' => [D, L, D, N],
+        '╡' => [L, N, L, D],
+        '╢' => [D, N, D, L],
+        '╤' => [N, D, L, D],
+        '╥' => [N, L, D, L],
+        '╧' => [L, D, N, D],
+        '╨' => [D, L, N, L],
+        '╪' => [L, D, L, D],
+        '╫' => [D, L, D, L],
         _ => return None,
     })
 }
@@ -94,10 +161,12 @@ fn dashes(c: char) -> Option<(bool, bool, u32)> {
     })
 }
 
-/// Block elements as parts of the cell: (left, top, right, bottom) in eighths, and the
-/// shades as a fraction of the color.
-fn blocks(c: char) -> Option<(&'static [(u8, u8, u8, u8)], f32)> {
-    const FULL: &[(u8, u8, u8, u8)] = &[(0, 0, 8, 8)];
+/// A part of a cell: (left, top, right, bottom) in eighths.
+type Part = (u8, u8, u8, u8);
+
+/// Block elements as parts of the cell, and the shades as a fraction of the color.
+fn blocks(c: char) -> Option<(&'static [Part], f32)> {
+    const FULL: &[Part] = &[(0, 0, 8, 8)];
     Some(match c {
         '█' => (FULL, 1.0),
         '░' => (FULL, 0.25),
@@ -175,6 +244,16 @@ pub fn rects(c: char, x0: f32, y0: f32, x1: f32, y1: f32, light: f32) -> Vec<Rec
             .collect();
     }
     let Some([up, right, down, left]) = arms(c) else { return Vec::new() };
+    if [up, right, down, left].contains(&L) && [up, right, down, left].contains(&D) {
+        if left == D || right == D {
+            return single_and_double(up != N, right != N, down != N, left != N, x0, y0, x1, y1, light);
+        }
+        // Turned: up and left, down and right trade places, as do x and y.
+        return single_and_double(left != N, down != N, right != N, up != N, y0, x0, y1, x1, light)
+            .into_iter()
+            .map(|r| Rect { x0: r.y0, y0: r.x0, x1: r.y1, y1: r.x1, ..r })
+            .collect();
+    }
     if [up, right, down, left].contains(&D) {
         return double(up != N, right != N, down != N, left != N, x0, y0, x1, y1, light);
     }
@@ -213,9 +292,9 @@ pub fn rects(c: char, x0: f32, y0: f32, x1: f32, y1: f32, light: f32) -> Vec<Rec
 fn double(up: bool, right: bool, down: bool, left: bool, x0: f32, y0: f32, x1: f32, y1: f32, t: f32) -> Vec<Rect> {
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect { x0, y0, x1, y1, alpha: 1.0 };
     // The first (left, top) and second (right, bottom) of the two lines.
-    let first_x = x0 + ((x1 - x0 - 3.0 * t) / 2.0).floor();
+    let first_x = x0 + ((x1 - x0 - 3.0 * t) / 2.0).floor().max(0.0);
     let second_x = first_x + 2.0 * t;
-    let first_y = y0 + ((y1 - y0 - 3.0 * t) / 2.0).floor();
+    let first_y = y0 + ((y1 - y0 - 3.0 * t) / 2.0).floor().max(0.0);
     let second_y = first_y + 2.0 * t;
     let mut out = Vec::new();
     if right {
@@ -241,6 +320,31 @@ fn double(up: bool, right: bool, down: bool, left: bool, x0: f32, y0: f32, x1: f
         let far = if right { first_y + t } else { second_y + t };
         out.push(rect(first_x, y0, first_x + t, near));
         out.push(rect(second_x, y0, second_x + t, far));
+    }
+    out
+}
+
+/// A single line up and down meeting a double one across: the double one reaches over
+/// the single, which stops at the near double line through a tee and turns into the far
+/// one at a corner.
+#[allow(clippy::too_many_arguments)]
+fn single_and_double(up: bool, right: bool, down: bool, left: bool, x0: f32, y0: f32, x1: f32, y1: f32, t: f32) -> Vec<Rect> {
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect { x0, y0, x1, y1, alpha: 1.0 };
+    let line = x0 + ((x1 - x0 - t) / 2.0).floor().max(0.0);
+    let first = y0 + ((y1 - y0 - 3.0 * t) / 2.0).floor().max(0.0);
+    let second = first + 2.0 * t;
+    let (from, to) = match (left, right) {
+        (true, true) => (x0, x1),
+        (true, false) => (x0, line + t),
+        _ => (line, x1),
+    };
+    let mut out = vec![rect(from, first, to, first + t), rect(from, second, to, second + t)];
+    let tee = left && right;
+    match (up, down) {
+        (true, true) => out.push(rect(line, y0, line + t, y1)),
+        (true, false) => out.push(rect(line, y0, line + t, if tee { first + t } else { second + t })),
+        (false, true) => out.push(rect(line, if tee { second } else { first }, line + t, y1)),
+        (false, false) => {}
     }
     out
 }
@@ -282,6 +386,16 @@ mod tests {
             ["..#.#..", "..#.#..", "###.###", ".......", "###.###", "..#.#..", "..#.#.."]
         );
         assert_eq!(draw('═', 4, 5, 1.0), ["....", "####", "....", "####", "...."]);
+    }
+
+    #[test]
+    fn mixed_lines_join() {
+        assert_eq!(draw('┡', 6, 6, 1.0), ["..##..", "..##..", "..####", "..####", "..#...", "..#..."]);
+        assert_eq!(draw('╤', 7, 7, 1.0), [".......", ".......", "#######", ".......", "#######", "...#...", "...#..."]);
+        assert_eq!(draw('╒', 7, 7, 1.0), [".......", ".......", "...####", "...#...", "...####", "...#...", "...#..."]);
+        assert_eq!(draw('╪', 7, 7, 1.0), ["...#...", "...#...", "#######", "...#...", "#######", "...#...", "...#..."]);
+        assert_eq!(draw('╟', 7, 7, 1.0), ["..#.#..", "..#.#..", "..#.#..", "..#.###", "..#.#..", "..#.#..", "..#.#.."]);
+        assert_eq!(draw('╥', 7, 7, 1.0), [".......", ".......", ".......", "#######", "..#.#..", "..#.#..", "..#.#.."]);
     }
 
     #[test]

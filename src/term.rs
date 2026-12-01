@@ -1424,7 +1424,7 @@ impl TermView {
                 let lone = text.chars().next().filter(|_| has_text && cells_wide == 1 && text.chars().count() == 1);
                 if !has_text {
                     flush(&mut run, &mut frame.texts);
-                } else if let Some(ch) = lone.filter(|&c| crate::boxes::drawn(c)) {
+                } else if let Some(ch) = lone.filter(|&c| crate::boxes::drawn(c) && !look.underline && !look.strike) {
                     flush(&mut run, &mut frame.texts);
                     match frame.boxes.last_mut() {
                         Some(b) if b.row == y && b.col + b.cols == x && b.ch == ch && b.look == look && crate::boxes::stretches(ch) => {
@@ -2078,17 +2078,20 @@ impl Element for TermElement {
             // Lines and blocks, in whole device pixels so they are sharp and meet.
             let scale = window.scale_factor();
             let light = (f32::from(cell.width) * scale / 8.0).round().max(1.0);
+            let box_rects = |ch: char, col: u16, row: u16, cols: u16| {
+                let (start, end) = (at(col, row), at(col + cols, row + 1));
+                let device = |p: Pixels| (f32::from(p) * scale).round();
+                crate::boxes::rects(ch, device(start.x), device(start.y), device(end.x), device(end.y), light)
+                    .into_iter()
+                    .map(move |r| (Bounds::from_corners(point(px(r.x0 / scale), px(r.y0 / scale)), point(px(r.x1 / scale), px(r.y1 / scale))), r.alpha))
+            };
             for b in &frame.boxes {
-                let (start, end) = (at(b.col, b.row), at(b.col + b.cols, b.row + 1));
-                let (x0, y0) = ((f32::from(start.x) * scale).round(), (f32::from(start.y) * scale).round());
-                let (x1, y1) = ((f32::from(end.x) * scale).round(), (f32::from(end.y) * scale).round());
                 let mut color = hsla(b.look.fg);
                 if b.look.faint {
                     color.a *= 0.6;
                 }
-                for r in crate::boxes::rects(b.ch, x0, y0, x1, y1, light) {
-                    let bounds = Bounds::from_corners(point(px(r.x0 / scale), px(r.y0 / scale)), point(px(r.x1 / scale), px(r.y1 / scale)));
-                    quads.push((bounds, Hsla { a: color.a * r.alpha, ..color }));
+                for (bounds, alpha) in box_rects(b.ch, b.col, b.row, b.cols) {
+                    quads.push((bounds, Hsla { a: color.a * alpha, ..color }));
                 }
             }
             if let Some(link) = &view.hover_link {
@@ -2147,8 +2150,15 @@ impl Element for TermElement {
                             cursor.push(fill(block, color));
                             // Redraw the character under a block cursor in the cell's own background color.
                             if let Some(CursorCell { text: Some(text), look, back, .. }) = cc {
-                                let look = Look { fg: *back, ..*look };
-                                over_cursor.push((origin, shape(text, &look, false)));
+                                let drawn = frame.boxes.iter().find(|b| b.row == cy && (b.col..b.col + b.cols).contains(&cx_));
+                                if let Some(b) = drawn {
+                                    for (bounds, alpha) in box_rects(b.ch, cx_, cy, 1) {
+                                        cursor.push(fill(bounds, Hsla { a: alpha, ..hsla(*back) }));
+                                    }
+                                } else {
+                                    let look = Look { fg: *back, ..*look };
+                                    over_cursor.push((origin, shape(text, &look, false)));
+                                }
                             }
                         }
                     }
