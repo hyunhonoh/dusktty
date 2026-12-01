@@ -152,7 +152,7 @@ impl SettingsView {
                 window.focus(&this.focus);
                 this.set("font-family", format!("\"{name}\""), cx);
             }
-            PaletteEvent::Dismiss | PaletteEvent::Run(_) | PaletteEvent::Layout(_) | PaletteEvent::Text(_) => {
+            PaletteEvent::Dismiss | PaletteEvent::Run(_) | PaletteEvent::Layout(_) | PaletteEvent::Text(_) | PaletteEvent::Shell(_) => {
                 this.themes = None;
                 window.focus(&this.focus);
                 Current::reload(cx, None);
@@ -218,7 +218,7 @@ impl Controls {
             .child(div().size(px(18.)).rounded(px(9.)).bg(gpui::white()))
     }
 
-    fn segment(&self, id: impl Into<SharedString>, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    fn segment(&self, id: impl Into<SharedString>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
         let ui = self.ui;
         div()
             .id(id.into())
@@ -227,7 +227,7 @@ impl Controls {
             .rounded(px(6.))
             .when(on, |d| d.bg(ui.selected).text_color(ui.text))
             .when(!on, move |d| d.text_color(ui.dim).hover(move |s| s.bg(ui.soft)))
-            .child(label)
+            .child(label.into())
     }
 }
 
@@ -323,6 +323,25 @@ impl Render for SettingsView {
                     .child(c.row(t!("settings.language"), language_choice))
                     .child(line())
                     .child(c.row(t!("settings.start_in_english"), flag("start-in-english", config.start_in_english, cx)))
+                    // Windows with WSL: whose `~/.ssh` dusktty's SSH reads (`wsl.rs`).
+                    .children({
+                        let distros = crate::wsl::distros();
+                        // The distribution it reads: the one named, else WSL's default.
+                        let distro = match &config.ssh_config {
+                            crate::wsl::SshConfig::Wsl(Some(name)) => Some(name.clone()),
+                            _ => distros.iter().find(|d| d.default).or(distros.first()).map(|d| d.name.clone()),
+                        };
+                        distro.map(|distro| {
+                            let wsl = config.ssh_config != crate::wsl::SshConfig::Here;
+                            let options = [("Windows".to_string(), "windows", !wsl), (format!("WSL ({distro})"), "wsl", wsl)];
+                            let choice = div().flex().gap(px(4.)).children(options.map(|(label, value, on)| {
+                                // Picking the one already on keeps a distribution named in the file.
+                                c.segment(SharedString::from(format!("ssh-config-{value}")), label, on)
+                                    .when(!on, |d| d.on_click(cx.listener(move |this, _, _, cx| this.set("ssh-config", value.into(), cx))))
+                            }));
+                            div().child(line()).child(c.row(t!("settings.ssh_config"), choice))
+                        })
+                    })
                     // Only the Mac has these: Notification Center, and secure input.
                     .children(cfg!(target_os = "macos").then(|| {
                         div()

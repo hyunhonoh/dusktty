@@ -31,6 +31,7 @@ mod transfer;
 mod tunnel;
 mod ui;
 mod workspace;
+mod wsl;
 
 use gpui::{App, Application, WindowAppearance};
 

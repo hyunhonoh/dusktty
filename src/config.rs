@@ -104,6 +104,8 @@ pub struct Config {
     pub language: String,
     /// The keyboard in English when dusktty opens.
     pub start_in_english: bool,
+    /// `ssh-config`: whose `~/.ssh` dusktty's SSH reads, Windows' or a WSL distribution's.
+    pub ssh_config: crate::wsl::SshConfig,
 }
 
 impl Default for Config {
@@ -145,6 +147,7 @@ impl Default for Config {
             auto_secure_input: true,
             language: String::new(),
             start_in_english: true,
+            ssh_config: crate::wsl::SshConfig::Here,
         }
     }
 }
@@ -200,7 +203,7 @@ const BUNDLED_THEMES: &[(&str, &str)] = &[
 const LEGACY_GHOSTTY_KEYS: &[&str] = &["background-blur-radius", "scrollback-limit"];
 
 /// Keys of dusktty's own.
-const OWN_KEYS: &[&str] = &["font", "font_size", "scrollback", "shortcut-hint", "ghostty-config", "start-in-english"];
+const OWN_KEYS: &[&str] = &["font", "font_size", "scrollback", "shortcut-hint", "ghostty-config", "start-in-english", "ssh-config"];
 
 impl Config {
     /// Problems come back as messages to show; a bad line is skipped, so a typo never
@@ -605,6 +608,7 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<(), String> {
         "shortcut-hint" => cfg.shortcut_hint = flag(key)?,
         "ghostty-config" => cfg.ghostty_config = flag(key)?,
         "start-in-english" => cfg.start_in_english = flag(key)?,
+        "ssh-config" => cfg.ssh_config = crate::wsl::SshConfig::parse(value).ok_or_else(|| bad("ssh-config (windows, wsl, wsl:<distribution>)"))?,
         "foreground" => cfg.foreground = color(key)?,
         "background" => cfg.background = color(key)?,
         "cursor" | "cursor-color" => cfg.cursor = color(key)?,
@@ -779,6 +783,7 @@ impl gpui::Global for Current {}
 impl Current {
     pub fn load(cli: String, dark: bool) -> Current {
         let (config, problems) = Config::load(&cli, dark);
+        crate::wsl::use_for_ssh(&config.ssh_config);
         Current { config, problems, cli, dark }
     }
 

@@ -1,6 +1,7 @@
 //! `~/.ssh/config`, read the way OpenSSH reads it: `Host` blocks matched against the
 //! name given, the first value found for each key winning, `Include` read in place.
 //! Also the one change dusktty makes to `known_hosts`: dropping a server's old key.
+//! On Windows `~/.ssh` may be a WSL distribution's (`ssh-config = wsl`, `wsl.rs`).
 
 use std::fs;
 use std::io;
@@ -10,7 +11,7 @@ use data_encoding::BASE64_MIME;
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 
-use crate::config;
+use crate::wsl::SshHome;
 
 /// What the config says about one destination.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,19 +70,21 @@ pub enum Strict {
 
 /// The lines that apply to `name`, from `~/.ssh/config`.
 pub fn resolve(name: &str) -> Host {
-    let text = config::home().map(|home| read(&home.join(".ssh/config"), 0)).unwrap_or_default();
-    resolve_in(&text, name)
+    let home = crate::wsl::ssh_home();
+    let text = read(&home, &home.local("~/.ssh/config"), 0);
+    resolve_in(&home, &text, name)
 }
 
 /// The names of the `Host` entries that are one host (no wildcards), in file order.
+/// Not for the UI thread: a WSL distribution's may take starting it.
 pub fn names() -> Vec<String> {
-    let text = config::home().map(|home| read(&home.join(".ssh/config"), 0)).unwrap_or_default();
-    names_in(&text)
+    let home = crate::wsl::ssh_home();
+    names_in(&read(&home, &home.local("~/.ssh/config"), 0))
 }
 
 /// The file with every `Include` replaced by what it names, as OpenSSH reads it: an
 /// included file's lines before its first `Host` belong to the block it was included in.
-fn read(path: &Path, depth: usize) -> String {
+fn read(home: &SshHome, path: &Path, depth: usize) -> String {
     let Ok(text) = fs::read_to_string(path) else { return String::new() };
     if depth > 8 {
         return String::new();
@@ -94,8 +97,8 @@ fn read(path: &Path, depth: usize) -> String {
                 out.push_str(INCLUDE_START);
                 out.push('\n');
                 for word in words(value) {
-                    for file in expand_include(&word) {
-                        out.push_str(&read(&file, depth + 1));
+                    for file in expand_include(home, &word) {
+                        out.push_str(&read(home, &file, depth + 1));
                         out.push('\n');
                     }
                 }
@@ -117,13 +120,9 @@ const INCLUDE_END: &str = "\u{1}include-end";
 
 /// An `Include` argument as files: `~` expanded, relative to `~/.ssh`, and a `*` in
 /// the file name matched against the folder.
-fn expand_include(word: &str) -> Vec<PathBuf> {
-    let Some(home) = config::home() else { return Vec::new() };
-    let path = match config::after_tilde(word) {
-        Some(rest) => home.join(rest),
-        None if Path::new(word).is_absolute() => PathBuf::from(word),
-        None => home.join(".ssh").join(word),
-    };
+fn expand_include(home: &SshHome, word: &str) -> Vec<PathBuf> {
+    let relative = !word.starts_with(['~', '/']) && !Path::new(word).is_absolute();
+    let path = if relative { home.local(&format!("~/.ssh/{word}")) } else { home.local(word) };
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
     if !name.contains(['*', '?']) {
         return vec![path];
@@ -140,7 +139,7 @@ fn expand_include(word: &str) -> Vec<PathBuf> {
     found
 }
 
-fn resolve_in(text: &str, name: &str) -> Host {
+fn resolve_in(home: &SshHome, text: &str, name: &str) -> Host {
     let mut host = Host {
         hostname: name.to_string(),
         port: None,
@@ -224,9 +223,8 @@ fn resolve_in(text: &str, name: &str) -> Host {
     }
     host.identities_only = identities_only.unwrap_or(false);
     host.strict = strict.unwrap_or(Strict::Ask);
-    let home = config::home().unwrap_or_default();
     let expand = |text: &str| -> PathBuf {
-        let local_user = config::local_user().unwrap_or_default();
+        let local_user = home.user.clone().unwrap_or_default();
         let mut out = String::new();
         let mut chars = text.chars();
         while let Some(c) = chars.next() {
@@ -235,7 +233,7 @@ fn resolve_in(text: &str, name: &str) -> Host {
                 continue;
             }
             match chars.next() {
-                Some('d') => out.push_str(&home.display().to_string()),
+                Some('d') => out.push_str(&home.home),
                 Some('h') => out.push_str(&host.hostname),
                 Some('n') => out.push_str(name),
                 Some('p') => out.push_str(&host.port.unwrap_or(22).to_string()),
@@ -249,15 +247,12 @@ fn resolve_in(text: &str, name: &str) -> Host {
                 None => out.push('%'),
             }
         }
-        match config::after_tilde(&out) {
-            Some(rest) => home.join(rest),
-            None => PathBuf::from(out),
-        }
+        home.local(&out)
     };
     host.identity_files = host.identity_files.iter().map(|p| expand(&p.to_string_lossy())).collect();
     host.known_hosts = match known_hosts {
         Some(files) => words(&files).iter().map(|f| expand(f)).collect(),
-        None => vec![home.join(".ssh/known_hosts")],
+        None => vec![home.local("~/.ssh/known_hosts")],
     };
     host
 }
@@ -516,6 +511,10 @@ fn names_host(entry: &str, name: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn here() -> SshHome {
+        SshHome::here()
+    }
+
     const CONFIG: &str = "
 User everyone-default-is-later
 
@@ -547,33 +546,33 @@ Host *
 
     #[test]
     fn first_value_wins_across_blocks() {
-        let h = resolve_in(CONFIG, "node1");
+        let h = resolve_in(&here(), CONFIG, "node1");
         assert_eq!((h.hostname.as_str(), h.port), ("127.0.0.1", Some(2201)));
         // The line before any `Host` applies to all, and comes first.
         assert_eq!(h.user.as_deref(), Some("everyone-default-is-later"));
         assert_eq!(h.strict, Strict::No);
         assert!(h.identities_only);
         assert_eq!(h.known_hosts, vec![PathBuf::from("/dev/null")]);
-        let home = config::home().unwrap();
+        let home = crate::config::home().unwrap();
         assert_eq!(h.identity_files, vec![home.join(".ssh/id_ed25519"), home.join(".ssh/id_everyone-default-is-later")]);
     }
 
     #[test]
     fn patterns_and_negation() {
         let text = CONFIG.replacen("User everyone-default-is-later", "", 1);
-        let h = resolve_in(&text, "github-work");
+        let h = resolve_in(&here(), &text, "github-work");
         assert_eq!((h.hostname.as_str(), h.user.as_deref(), h.port), ("github.com", Some("git"), Some(2222)));
-        let skip = resolve_in(&text, "github-skip");
+        let skip = resolve_in(&here(), &text, "github-skip");
         assert_eq!((skip.hostname.as_str(), skip.user.as_deref()), ("github-skip", Some("fallback")));
         assert_eq!(skip.strict, Strict::Ask);
-        assert_eq!(skip.known_hosts, vec![config::home().unwrap().join(".ssh/known_hosts")]);
+        assert_eq!(skip.known_hosts, vec![crate::config::home().unwrap().join(".ssh/known_hosts")]);
     }
 
     #[test]
     fn lines_after_an_include_are_back_in_the_outer_block() {
         let text = format!("{INCLUDE_START}\nHost orb\n  User orbuser\n{INCLUDE_END}\nUser me\nHost x\n  Port 2\n");
-        assert_eq!(resolve_in(&text, "anything").user.as_deref(), Some("me"));
-        assert_eq!(resolve_in(&text, "orb").user.as_deref(), Some("orbuser"));
+        assert_eq!(resolve_in(&here(), &text, "anything").user.as_deref(), Some("me"));
+        assert_eq!(resolve_in(&here(), &text, "orb").user.as_deref(), Some("orbuser"));
     }
 
     #[test]
@@ -623,7 +622,7 @@ Host *
             assert!(f(bad, local).is_none(), "{bad}");
         }
         let text = "Host t\n  LocalForward 1 a:2\n  DynamicForward 3\n  LocalForward nope\nHost *\n  LocalForward 4 b:5\n";
-        let h = resolve_in(text, "t");
+        let h = resolve_in(&here(), text, "t");
         assert_eq!(h.forwards.iter().map(|f| f.port).collect::<Vec<_>>(), vec![1, 3, 4]);
         assert_eq!(h.problems.len(), 1);
         assert_eq!(h.forwards[0].describe(), "localhost:1 → a:2");

@@ -351,7 +351,7 @@ impl Hop {
             .user
             .clone()
             .or_else(|| host.user.clone())
-            .or_else(crate::config::local_user)
+            .or_else(|| crate::wsl::ssh_home().user)
             .ok_or(t!("ssh.no_user"))?;
         Ok(Hop { label: spec.destination(), host, port, user, password: spec.password.clone() })
     }
@@ -386,7 +386,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// over a channel of the one before (`direct-tcpip`) and logs in with its own keys and
 /// answers; `-pw` is only ever offered to the destination.
 async fn connect(spec: Spec, events: &Events, dead: Arc<Notify>) -> Result<Session, String> {
+    // A WSL distribution's `~/.ssh` is read first off the runtime's few threads: it may
+    // take starting WSL, and the other connections' traffic would wait for it.
+    let _ = tokio::task::spawn_blocking(crate::wsl::ssh_home).await;
     let target = Hop::new(&spec)?;
+    // Not Windows' own config and keys instead, with other host key rules.
+    if let Some(why) = crate::wsl::ssh_home_problem() {
+        return Err(t!("ssh.wsl_unreadable", why = why));
+    }
     let mut hops = Vec::new();
     if let Some(list) = &target.host.proxy_jump {
         for item in list.split(',') {
@@ -828,8 +835,8 @@ fn take(result: AuthResult, allowed: &mut Vec<MethodKind>, partial: &mut bool) -
 /// `IdentityFile`s that exist, else OpenSSH's default key files.
 fn key_files(host: &hosts::Host) -> Vec<std::path::PathBuf> {
     let files = if host.identity_files.is_empty() {
-        let Some(ssh) = crate::config::home().map(|h| h.join(".ssh")) else { return Vec::new() };
-        ["id_ed25519", "id_ecdsa", "id_rsa"].iter().map(|n| ssh.join(n)).collect()
+        let home = crate::wsl::ssh_home();
+        ["id_ed25519", "id_ecdsa", "id_rsa"].iter().map(|n| home.local(&format!("~/.ssh/{n}"))).collect()
     } else {
         host.identity_files.clone()
     };

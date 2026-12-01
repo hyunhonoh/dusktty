@@ -85,7 +85,7 @@ Event: Output(bytes) | Notice(text) | Prompt(text, echo, reply) | Exited | Close
 
 ## 5. 로컬 셸 (`pty.rs`)
 
-- **시작**: `$SHELL`을 로그인 셸로(`-l`) 띄운다. 작업 폴더는 홈, 또는 새 분할이면 이웃 칸의 현재 폴더(Windows는 아직 늘 홈: cmd는 폴더를 알리지 않고 WSL 폴더는 넘겨줄 길이 없다).
+- **시작**: `$SHELL`을 로그인 셸로(`-l`) 띄운다. 작업 폴더는 홈, 또는 새 분할이면 이웃 칸의 현재 폴더(Windows는 늘 홈: cmd는 폴더를 알리지 않는다. WSL 셸 칸은 OSC 7로 알린 폴더를 `wsl.exe --cd`로 넘긴다, 10-4).
 - **환경 변수**: `TERM=xterm-256color`(설정 `term`으로 바꿀 수 있음), `COLORTERM=truecolor`,
   `TERM_PROGRAM=dusktty`, `TERM_PROGRAM_VERSION`. `xterm-ghostty`는 쓰지 않는다. Ghostty와 똑같이
   동작한다고 보장할 수 없어서다.
@@ -360,6 +360,18 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
   로그: 시작할 때 그래픽 어댑터 이름, 5초마다 바쁜 칸(받은 양·화면 읽기 시간)과 바쁜 창(그린 횟수·그리는 시간).
 - 파일 끌어다 놓기: 경로를 늘 따옴표로 감싼다(PowerShell은 작은따옴표). WSL 칸이면 `/mnt/c/…`(배포판 안의 파일 `\\wsl$\…`는
   `/home/…`)로 바꿔 넣는다. WSL 칸은 `command`가 `wsl.exe`이거나 셸이 OSC 7로 이 PC의 리눅스 폴더를 알린 칸.
+- WSL(`wsl.rs`): 설치된 배포판을 레지스트리(`HKCU\…\Lxss`)에서 읽어(WSL을 깨우지 않음) 팔레트에 "새 탭: 이름 (WSL)"로 내놓고,
+  `wsl.exe -d 이름 --cd ~`를 PowerShell 없이 바로 띄운다(Windows Terminal 프로필처럼). 배포판이 있으면 "새 탭: 명령 프롬프트"도.
+  셸만 여는 WSL 칸(`wsl.exe`에 `~`·`--cd`·`-d`만 붙음)에서 분할·새 탭은 같은 배포판의 같은 폴더(OSC 7)로 열고, 세션에도
+  그 폴더로 저장한다. 그 밖의 옵션(`-u root`, 명령)이 붙은 칸은 손대지 않는다. Ubuntu의 bash는 OSC 7을 보내지 않아
+  `.bashrc`에 한 줄이 있어야 폴더가 따라온다(README). Docker Desktop 배포판은 뺀다.
+- `ssh-config = wsl`(또는 `wsl:배포판`, 설정 창의 "SSH 설정 폴더"): 내장 SSH가 배포판 안의 `~/.ssh`를 `\\wsl.localhost\배포판`
+  (안 되면 `\\wsl$`)으로 읽고 known_hosts도 거기 쓴다. 리눅스 경로는 그 아래로, `/mnt/c/…`는 `C:\…`로 바꾼다. 기본 사용자·`%u`는
+  WSL 사용자(`/etc/wsl.conf`의 `[user] default`, 없으면 레지스트리 `DefaultUid`를 `/etc/passwd`에서 찾음). 꺼져 있는 배포판은
+  읽을 때 켜지므로(몇 초) 호스트 목록은 UI 스레드 밖에서("읽는 중" 안내), 접속은 tokio 작업 스레드 밖에서(`spawn_blocking`)
+  먼저 읽고, 읽는 동안 다른 스레드는 결과만 기다린다(설정 잠금은 붙잡지 않음). 못 읽으면 접속은 그 이유로 실패하고(Windows의
+  설정·키·known_hosts로 대신 접속하지 않음) 호스트 목록은 비운 채 알린다. 실패는 30초 기억했다가 다시 시도한다.
+  WSL 안의 ssh-agent는 Windows에서 닿지 않아, 암호 걸린 키는 칸에서 암호를 묻는다(Windows의 OpenSSH 에이전트는 그대로).
 - 마지막 창을 X로 닫아도 세션을 저장한다(맥의 ⌘Q와 같게). 설정·세션·로그는 `%USERPROFILE%\.config\dusktty`,
   `%LOCALAPPDATA%\dusktty`.
 - 복사·붙여넣기: Ctrl+Shift+C/V, Ctrl+Insert / Shift+Insert, 선택하면 복사, 오른쪽 클릭 붙여넣기. 입력칸(팔레트·검색)은 Ctrl+C/V,
@@ -377,7 +389,7 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
 
 | 항목 | 메모 |
 |---|---|
-| Windows 남은 것 | 셸 고르기(PowerShell·cmd·Git Bash·WSL), 새 칸이 이웃 칸 폴더에서 시작, 칸에서 도는 프로그램 확인(닫기 전 묻기·다시 붙는 명령 저장), 비밀번호 입력 감지, 알림. 실제 PC에서 볼 것: ConPTY를 거칠 때 screen 같은 프로그램의 줄 어긋남, 화면 잠금·해제 뒤 창 버튼과 다시 그리기. |
+| Windows 남은 것 | 셸 고르기(PowerShell·Git Bash, 기본 셸 설정. WSL과 cmd는 팔레트에 있음), 새 칸이 이웃 칸 폴더에서 시작, 칸에서 도는 프로그램 확인(닫기 전 묻기·다시 붙는 명령 저장), 비밀번호 입력 감지, 알림. 실제 PC에서 볼 것: ConPTY를 거칠 때 screen 같은 프로그램의 줄 어긋남, 화면 잠금·해제 뒤 창 버튼과 다시 그리기. |
 | 알림 누르면 그 탭으로 | 지금은 알림을 누르면 앱만 앞으로 온다. |
 
 ## 12. 위험과 정할 것

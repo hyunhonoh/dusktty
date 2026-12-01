@@ -30,6 +30,8 @@ pub enum Pick {
     Layout(String),
     /// As if typed (a host from the list).
     Text(String),
+    /// A new tab running this command line (a WSL distribution), or the shell.
+    Shell(Option<String>),
 }
 
 pub enum PaletteEvent {
@@ -41,6 +43,7 @@ pub enum PaletteEvent {
     Layout(String),
     /// What was typed, when nothing in the list matches it (or there is no list).
     Text(String),
+    Shell(Option<String>),
     Dismiss,
 }
 
@@ -194,6 +197,7 @@ impl Palette {
                 Pick::Font(name) => PaletteEvent::Font { name, commit: true },
                 Pick::Layout(name) => PaletteEvent::Layout(name),
                 Pick::Text(text) => PaletteEvent::Text(text),
+                Pick::Shell(line) => PaletteEvent::Shell(line),
             });
         }
     }

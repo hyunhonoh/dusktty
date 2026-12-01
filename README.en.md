@@ -43,7 +43,12 @@ scripts/bundle.sh                # target/release/dusktty.app → move it to App
 
 **Windows is a preview.** Download the zip from [Releases](https://github.com/hyunhonoh/dusktty/releases) and run
 `dusktty.exe` (unsigned, so SmartScreen warns). To build it yourself, run `cargo build --release` on Windows. The default shell is cmd;
-`command = wsl.exe ~` in the config opens new panes in WSL. Quit with Ctrl+Shift+Q.
+each WSL distribution opens straight from the palette (Ctrl+Shift+P, "New Tab: Ubuntu (WSL)"), or always with
+`command = wsl.exe ~`. For splits of a WSL pane to open in the same folder, add
+`PROMPT_COMMAND='printf "\e]7;file://%s%s\e\\" "$HOSTNAME" "$PWD"'` to `~/.bashrc` in WSL.
+Set "~/.ssh for the built-in SSH" to WSL in the settings (`ssh-config = wsl`) and the built-in SSH uses the config, keys
+and known_hosts inside WSL. WSL's ssh-agent can't be reached from Windows, so a key with a passphrase asks for it when
+connecting. Quit with Ctrl+Shift+Q.
 
 ## Shortcuts
 

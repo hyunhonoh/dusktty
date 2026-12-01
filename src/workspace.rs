@@ -40,6 +40,8 @@ pub struct Workspace {
     palette: Option<(Entity<Palette>, Subscription, Purpose)>,
     /// The `theme` line as it was before the palette started trying themes out.
     theme_before: Option<String>,
+    /// The host list is being read for the palette (from WSL, that can take seconds).
+    reading_hosts: bool,
     ui: Ui,
     /// A short message about something the app did, shown over the panes for a moment
     /// rather than written into a terminal a program is drawing.
@@ -374,6 +376,7 @@ impl Workspace {
             next_split: 0,
             palette: None,
             theme_before: None,
+            reading_hosts: false,
             ui: Ui::new(&config_ui),
             toast: None,
             toasts_shown: 0,
@@ -520,13 +523,16 @@ impl Workspace {
                 } else {
                     (spec.cwd.clone(), spec.input.clone())
                 };
-                layout::Node::Pane {
-                    cwd: cwd.map(|p| p.display().to_string()),
-                    input,
-                    // Never a password given on the command line (`-e plink -pw ...`).
-                    command: shell.command.as_deref().map(crate::cli::line_without_password),
-                    ssh: None,
+                // Never a password given on the command line (`-e plink -pw ...`).
+                let mut command = shell.command.as_deref().map(crate::cli::line_without_password);
+                // A WSL shell comes back in the folder it was in there.
+                if let Some(distro) = shell.command.as_deref().filter(|_| cfg!(windows)).and_then(crate::wsl::distro_of) {
+                    let view = view.read(cx);
+                    if view.reports_wsl_folder() {
+                        command = Some(crate::wsl::command(distro.as_deref(), view.reported_path().as_deref()));
+                    }
                 }
+                layout::Node::Pane { cwd: cwd.map(|p| p.display().to_string()), input, command, ssh: None }
             }
             Node::Split { axis, ratio, first, second, .. } => layout::Node::Split {
                 direction: match axis {
@@ -727,11 +733,19 @@ impl Workspace {
     }
 
     /// What a new tab or split runs: another shell on the focused pane's connection if
-    /// it is remote, else a local one in its folder.
+    /// it is remote, in its WSL distribution if it is a WSL shell, else a local one in
+    /// its folder.
     fn new_pane_spec(&self, cx: &App) -> Launch {
         let focused = self.tabs.get(self.active).map(|t| t.focused.entity_id());
-        if let Some(Backend::Remote { spec, .. }) = focused.and_then(|id| self.backends.get(&id)) {
+        let backend = focused.and_then(|id| self.backends.get(&id));
+        if let Some(Backend::Remote { spec, .. }) = backend {
             return Launch::Remote(spec.clone());
+        }
+        let wsl = backend.and_then(Backend::local).and_then(|s| s.command.as_deref()).filter(|_| cfg!(windows));
+        if let Some(distro) = wsl.and_then(crate::wsl::distro_of) {
+            let view = self.tabs[self.active].focused.read(cx);
+            let cwd = view.reported_path().filter(|_| view.reports_wsl_folder());
+            return Launch::Local(pty::Spec { command: Some(crate::wsl::command(distro.as_deref(), cwd.as_deref())), ..Default::default() });
         }
         // Ghostty's `command` is what every new pane runs (`wsl.exe` on Windows).
         Launch::Local(pty::Spec { command: self.config.command.clone(), cwd: self.focused_cwd(cx), ..Default::default() })
@@ -784,11 +798,33 @@ impl Workspace {
                 if self.palette.is_some() {
                     self.close_palette(window, cx);
                 }
-                let items = crate::hosts::names()
-                    .into_iter()
-                    .map(|n| Command { label: n.clone(), keywords: "", keys: "", pick: Pick::Text(n) })
-                    .collect();
-                self.open_palette(items, t!("palette.host"), None, Purpose::Hosts, window, cx);
+                // Off this thread: a WSL distribution's `~/.ssh` may take starting it.
+                if self.reading_hosts {
+                    return true;
+                }
+                self.reading_hosts = true;
+                if !crate::wsl::ssh_home_ready() {
+                    self.notice(t!("host.reading_wsl"), cx);
+                }
+                cx.spawn_in(window, async move |this, cx| {
+                    let names = cx.background_executor().spawn(async { crate::hosts::names() }).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.reading_hosts = false;
+                        // Something else opened meanwhile: the list isn't wanted any more.
+                        if this.palette.is_some() {
+                            return;
+                        }
+                        let problem = crate::wsl::ssh_home_problem();
+                        if let Some(why) = &problem {
+                            this.notice(&t!("ssh.wsl_unreadable", why = why), cx);
+                        }
+                        let names = if problem.is_some() { Vec::new() } else { names };
+                        let items =
+                            names.into_iter().map(|n| Command { label: n.clone(), keywords: "", keys: "", pick: Pick::Text(n) }).collect();
+                        this.open_palette(items, t!("palette.host"), None, Purpose::Hosts, window, cx);
+                    });
+                })
+                .detach();
             }
             Action::OpenLayout => {
                 if self.palette.is_some() {
@@ -968,7 +1004,19 @@ impl Workspace {
         if self.palette.is_some() {
             return self.close_palette(window, cx);
         }
-        self.open_palette(commands(), t!("palette.commands"), None, Purpose::Commands, window, cx);
+        let mut items = commands();
+        let distros = crate::wsl::distros();
+        // With WSL there, the way back to a Windows shell from a WSL tab too.
+        if !distros.is_empty() {
+            items.push(Command { label: t!("cmd.cmd_tab").into(), keywords: "cmd windows command prompt new tab 명령 프롬프트 새 탭", keys: "", pick: Pick::Shell(None) });
+        }
+        items.extend(distros.into_iter().map(|d| Command {
+            label: t!("cmd.wsl_tab", name = d.name),
+            keywords: "wsl linux new tab 리눅스 새 탭",
+            keys: "",
+            pick: Pick::Shell(Some(crate::wsl::command(Some(&d.name), None))),
+        }));
+        self.open_palette(items, t!("palette.commands"), None, Purpose::Commands, window, cx);
     }
 
     /// Every theme in the list; moving through it tries each, Enter keeps one.
@@ -1112,6 +1160,13 @@ impl Workspace {
                     Ok(path) => this.notice(&t!("layout.saved", name = name, path = tilde(&path)), cx),
                     Err(e) => this.notice(&t!("layout.save_failed", error = e), cx),
                 }
+            }
+            PaletteEvent::Shell(line) => {
+                this.close_palette(window, cx);
+                let spec = pty::Spec { command: line.clone(), ..Default::default() };
+                let view = this.open_pane(Launch::Local(spec), window, cx);
+                this.tabs.push(Tab::new(Node::Pane(view.clone()), view));
+                this.select_tab(this.tabs.len() - 1, window, cx);
             }
             PaletteEvent::Layout(name) => {
                 this.close_palette(window, cx);
