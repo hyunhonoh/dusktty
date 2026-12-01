@@ -419,7 +419,9 @@ impl Render for SettingsView {
                             .child(div().min_w_0().truncate().text_sm().text_color(ui.text).child(our_path))
                             .child(c.button("open-file", t!("settings.open_file")).on_click(cx.listener(|this, _, _, cx| this.open_file(cx)))),
                     ),
-            );
+            )
+            // Windows has no About panel; this is where to find which version is running.
+            .child(div().mt(px(6.)).flex().justify_center().text_xs().text_color(ui.dim).child(concat!("dusktty ", env!("CARGO_PKG_VERSION"))));
 
         let mist = Hsla { a: 0.84, ..hsla(config.background) };
         div()
