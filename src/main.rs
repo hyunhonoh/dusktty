@@ -8,6 +8,7 @@ mod actions;
 mod alert;
 mod args;
 mod backend;
+mod boxes;
 mod cli;
 mod config;
 mod fonts;

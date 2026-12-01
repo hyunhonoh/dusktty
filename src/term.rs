@@ -1339,6 +1339,7 @@ impl TermView {
             background: colors.background,
             backgrounds: Vec::new(),
             texts: Vec::new(),
+            boxes: Vec::new(),
             cursor: cursor.map(|c| (c.x, c.y)),
             cursor_style,
             cursor_color: colors.cursor.unwrap_or(colors.foreground),
@@ -1420,8 +1421,17 @@ impl TermView {
                     let back = self.cursor_text.unwrap_or(bg.unwrap_or(colors.background));
                     frame.cursor_cell = Some(CursorCell { text: has_text.then(|| text.clone()), cols: cells_wide, look, back });
                 }
+                let lone = text.chars().next().filter(|_| has_text && cells_wide == 1 && text.chars().count() == 1);
                 if !has_text {
                     flush(&mut run, &mut frame.texts);
+                } else if let Some(ch) = lone.filter(|&c| crate::boxes::drawn(c)) {
+                    flush(&mut run, &mut frame.texts);
+                    match frame.boxes.last_mut() {
+                        Some(b) if b.row == y && b.col + b.cols == x && b.ch == ch && b.look == look && crate::boxes::stretches(ch) => {
+                            b.cols += 1
+                        }
+                        _ => frame.boxes.push(BoxSeg { row: y, col: x, cols: 1, ch, look }),
+                    }
                 } else if cells_wide == 1 && text.len() == 1 && text.is_ascii() {
                     // Plain ASCII in the same style is shaped as one run; a monospace
                     // font keeps it on the grid.
@@ -1538,6 +1548,16 @@ struct TextSeg {
     look: Look,
 }
 
+/// A box-drawing or block character over `cols` cells: one, or a run of the same
+/// one that looks the same drawn once across them all.
+struct BoxSeg {
+    row: u16,
+    col: u16,
+    cols: u16,
+    ch: char,
+    look: Look,
+}
+
 struct BgSeg {
     row: u16,
     col: u16,
@@ -1556,6 +1576,8 @@ struct Frame {
     background: Rgb,
     backgrounds: Vec<BgSeg>,
     texts: Vec<TextSeg>,
+    /// Box-drawing lines and blocks, drawn as rectangles (`boxes.rs`).
+    boxes: Vec<BoxSeg>,
     cursor: Option<(u16, u16)>,
     cursor_style: CursorStyle,
     cursor_color: Rgb,
@@ -2053,6 +2075,22 @@ impl Element for TermElement {
                 .collect();
             // The link under the pointer, underlined.
             let mut quads: Vec<_> = quads;
+            // Lines and blocks, in whole device pixels so they are sharp and meet.
+            let scale = window.scale_factor();
+            let light = (f32::from(cell.width) * scale / 8.0).round().max(1.0);
+            for b in &frame.boxes {
+                let (start, end) = (at(b.col, b.row), at(b.col + b.cols, b.row + 1));
+                let (x0, y0) = ((f32::from(start.x) * scale).round(), (f32::from(start.y) * scale).round());
+                let (x1, y1) = ((f32::from(end.x) * scale).round(), (f32::from(end.y) * scale).round());
+                let mut color = hsla(b.look.fg);
+                if b.look.faint {
+                    color.a *= 0.6;
+                }
+                for r in crate::boxes::rects(b.ch, x0, y0, x1, y1, light) {
+                    let bounds = Bounds::from_corners(point(px(r.x0 / scale), px(r.y0 / scale)), point(px(r.x1 / scale), px(r.y1 / scale)));
+                    quads.push((bounds, Hsla { a: color.a * r.alpha, ..color }));
+                }
+            }
             if let Some(link) = &view.hover_link {
                 let color = view.ui.accent;
                 for &(row, first, last) in &link.cells {

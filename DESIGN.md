@@ -58,6 +58,8 @@ src/
   tunnel.rs     ProxyJump, LocalForward, DynamicForward(SOCKS5)
   transfer.rs   SFTP 올리기·받기
   term.rs       칸 하나: 그리기, 키·마우스, IME, 선택, 검색, 링크
+  boxes.rs      선·블록 문자(─│┌╔═█▄░ 등)를 글꼴 대신 칸을 채우는 사각형으로 (줄 높이가 글꼴보다 커도 선이 이어짐,
+                같은 문자가 이어지면 사각형 하나, 둥근 모서리는 각지게, 대각선·굵기 섞인 선은 글꼴에 맡김)
   keys.rs       키 인코딩
   links.rs      글자 속 주소 찾기
   workspace.rs  창 하나: 탭, 분할 트리, 단축키, 알림 표시
@@ -72,6 +74,9 @@ src/
   alert.rs      Dock 튀기기, 알림 센터
   secure.rs     보안 키보드 입력
   log.rs        앱 로그
+  gpu.rs        그래픽카드 없을 때 덜 그리기 (Windows)
+  wsl.rs        WSL 배포판·탭, WSL의 ~/.ssh (Windows)
+  keyboard.rs   시작할 때 영문, Windows 창 메시지(한/영 키, 조합, 프레임 간격)
 ```
 
 칸(`term.rs`)은 뒷단이 무엇인지 모른다. `Cmd`를 보내고 `Event`를 받기만 한다.
