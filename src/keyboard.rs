@@ -203,7 +203,8 @@ mod windows {
             let map = previous.get_or_insert_with(HashMap::new);
             if msg == WM_NCDESTROY { map.remove(&hwnd) } else { map.get(&hwnd).copied() }
         };
-        match old {
+        let painting = (msg == WM_PAINT).then(|| (std::time::Instant::now(), crate::gpu::presented()));
+        let result = match old {
             // SAFETY: the procedure the window had before ours, with its own arguments
             // (split in two for a composition message that carries both kinds).
             Some(old) if both => unsafe {
@@ -214,6 +215,13 @@ mod windows {
             Some(old) => unsafe { CallWindowProcW(old, hwnd, msg, wparam, lparam) },
             // SAFETY: the system's own handling, for a window not (or no longer) known.
             None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        };
+        // Most frames asked for have nothing new to draw; only drawn ones count.
+        if let Some((started, before)) = painting {
+            if crate::gpu::presented() != before {
+                crate::gpu::drawn(hwnd, started);
+            }
         }
+        result
     }
 }
