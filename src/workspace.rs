@@ -805,7 +805,10 @@ impl Workspace {
                 window.focus(&view.focus_handle(cx));
             }
             Action::NewWindow => {
-                let (config, spec, near) = (self.config.clone(), self.new_pane_spec(cx), window.bounds());
+                // A shell on this machine, wherever the focused pane is: a new tab or
+                // split is for more of the same, a new window for something else.
+                let spec = Launch::Local(pty::Spec { command: self.config.command.clone(), ..Default::default() });
+                let (config, near) = (self.config.clone(), window.bounds());
                 cx.defer(move |cx| open_window(cx, config, Vec::new(), Start::Pane(spec), Some(near)));
             }
             Action::CommandPalette => self.toggle_palette(window, cx),
