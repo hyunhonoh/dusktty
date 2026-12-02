@@ -31,6 +31,10 @@ jobs:
         with:
           workspaces: ". -> ../../../t"
 
+      # The WSL relay dusktty.exe carries: static Linux programs (scripts/wsl-relay.sh).
+      - run: sh scripts/wsl-relay.sh
+        shell: bash
+
       - run: cargo build --release
 
       # The licenses go with the exe.

@@ -31,6 +31,10 @@ pub enum Event {
     /// The program the shell was running has ended and the shell is back in front. A
     /// program that died (a dropped ssh) never turned off what it turned on.
     ProgramEnded,
+    /// The shell runs in Windows' pseudo console (ConPTY), which reads only plain
+    /// keys and can't say which program is in front.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Conpty,
 }
 
 /// Events waiting between a shell and its pane. When it is full the shell's reader

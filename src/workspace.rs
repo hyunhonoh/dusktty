@@ -528,8 +528,9 @@ impl Workspace {
                 // A WSL shell comes back in the folder it was in there.
                 if let Some(distro) = shell.command.as_deref().filter(|_| cfg!(windows)).and_then(crate::wsl::distro_of) {
                     let view = view.read(cx);
-                    if view.reports_wsl_folder() {
-                        command = Some(crate::wsl::command(distro.as_deref(), view.reported_path().as_deref()));
+                    let folder = shell.wsl_cwd().or_else(|| view.reported_path().filter(|_| view.reports_wsl_folder()));
+                    if let Some(folder) = folder {
+                        command = Some(crate::wsl::command(distro.as_deref(), Some(&folder)));
                     }
                 }
                 layout::Node::Pane { cwd: cwd.map(|p| p.display().to_string()), input, command, ssh: None }
@@ -706,7 +707,6 @@ impl Workspace {
     /// A pane with a new shell, local or remote.
     fn open_pane(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Entity<TermView> {
         let c = backend::channels();
-        let local = matches!(launch, Launch::Local(_));
         let backend = match launch {
             Launch::Local(spec) => {
                 Backend::Local(pty::spawn(spec.clone(), self.config.term.clone(), c.shell_events, c.shell_cmds), spec)
@@ -718,9 +718,6 @@ impl Workspace {
             }
         };
         let view = self.add_pane(c.events, c.cmds, window, cx);
-        if local && cfg!(windows) {
-            view.update(cx, |view, _| view.set_conpty());
-        }
         self.backends.insert(view.entity_id(), backend);
         view
     }
@@ -748,7 +745,9 @@ impl Workspace {
         let wsl = backend.and_then(Backend::local).and_then(|s| s.command.as_deref()).filter(|_| cfg!(windows));
         if let Some(distro) = wsl.and_then(crate::wsl::distro_of) {
             let view = self.tabs[self.active].focused.read(cx);
-            let cwd = view.reported_path().filter(|_| view.reports_wsl_folder());
+            // The relay knows the shell's folder; through ConPTY only the shell can say.
+            let relayed = backend.and_then(Backend::local).and_then(pty::Shell::wsl_cwd);
+            let cwd = relayed.or_else(|| view.reported_path().filter(|_| view.reports_wsl_folder()));
             return Launch::Local(pty::Spec { command: Some(crate::wsl::command(distro.as_deref(), cwd.as_deref())), ..Default::default() });
         }
         // Ghostty's `command` is what every new pane runs (`wsl.exe` on Windows).
@@ -1383,8 +1382,8 @@ impl Workspace {
             ConfirmClose::Several => match backend {
                 Some(Backend::Remote { .. }) => Some(t!("close.remote")),
                 Some(Backend::Local(shell, _)) if shell.busy() => Some(t!("close.busy")),
-                // Windows can't say what runs in a pane (ssh in WSL); the screen can.
-                Some(Backend::Local(..)) if cfg!(windows) && view.read(cx).program_in_front() => Some(t!("close.busy")),
+                // ConPTY can't say what runs in a pane (ssh from PowerShell); the screen can.
+                Some(Backend::Local(..)) if view.read(cx).program_in_front() => Some(t!("close.busy")),
                 _ => None,
             },
         }

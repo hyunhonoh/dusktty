@@ -24,6 +24,7 @@ mod links;
 mod log;
 mod palette;
 mod pty;
+mod relay;
 mod secure;
 mod settings;
 mod ssh;

@@ -1,0 +1,17 @@
+# The program dusktty runs inside WSL to hold a WSL pane's terminal (see src/main.rs).
+# Built for Linux (x86_64 and aarch64, static) and shipped next to dusktty.exe.
+[package]
+name = "dusktty-wsl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "0.2.191"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

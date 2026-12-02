@@ -48,6 +48,8 @@ pub struct Shell {
     fd: Arc<AtomicI32>,
     /// What it was started to run instead of an interactive shell.
     pub command: Option<String>,
+    /// For a WSL shell held by the relay, what the relay says about its terminal.
+    relay: Option<Arc<crate::relay::State>>,
 }
 
 impl Shell {
@@ -59,15 +61,20 @@ impl Shell {
     /// The program in front of the shell, as a command line to start it again, if
     /// it is one of the [`RECONNECTING`] kind.
     pub fn reconnecting_command(&self) -> Option<String> {
-        let (fd, shell) = (self.fd.load(Ordering::Relaxed), self.pid.load(Ordering::Relaxed));
-        if fd < 0 {
-            return None;
-        }
-        let group = front_group(fd);
-        if group <= 0 || group == shell {
-            return None;
-        }
-        let args = process_args(group)?;
+        let args = match &self.relay {
+            Some(relay) => Some(relay.command()).filter(|args| !args.is_empty())?,
+            None => {
+                let (fd, shell) = (self.fd.load(Ordering::Relaxed), self.pid.load(Ordering::Relaxed));
+                if fd < 0 {
+                    return None;
+                }
+                let group = front_group(fd);
+                if group <= 0 || group == shell {
+                    return None;
+                }
+                process_args(group)?
+            }
+        };
         let program = args.first()?.rsplit('/').next()?;
         if !RECONNECTING.contains(&program) {
             return None;
@@ -78,6 +85,9 @@ impl Shell {
 
     /// Whether a program other than the shell is in front (something closing would stop).
     pub fn busy(&self) -> bool {
+        if let Some(relay) = &self.relay {
+            return relay.running();
+        }
         let (fd, shell) = (self.fd.load(Ordering::Relaxed), self.pid.load(Ordering::Relaxed));
         if fd < 0 || shell <= 0 {
             return false;
@@ -102,10 +112,15 @@ impl Shell {
         t.c_lflag & libc::ECHO == 0 && t.c_lflag & libc::ICANON != 0
     }
 
-    /// ConPTY doesn't say how the program in it reads.
+    /// ConPTY doesn't say how the program in it reads; the WSL relay does.
     #[cfg(not(unix))]
     pub fn reading_password(&self) -> bool {
-        false
+        self.relay.as_ref().is_some_and(|r| r.password())
+    }
+
+    /// The Linux folder of a WSL shell held by the relay.
+    pub fn wsl_cwd(&self) -> Option<String> {
+        self.relay.as_ref()?.cwd()
     }
 
     /// Whether it runs WSL (`command = wsl.exe ~`), where Windows paths mean nothing.
@@ -177,12 +192,48 @@ impl Drop for Shell {
 pub fn spawn(spec: Spec, term: String, events: mpsc::Sender<Event>, cmds: mpsc::UnboundedReceiver<Cmd>) -> Shell {
     let pid = Arc::new(AtomicI32::new(0));
     let fd = Arc::new(AtomicI32::new(-1));
-    let shell = Shell { pid: pid.clone(), fd: fd.clone(), command: spec.command.clone() };
+    #[cfg(windows)]
+    let wsl = crate::relay::Wsl::of(spec.command.as_deref());
+    #[cfg(windows)]
+    let relay = wsl.as_ref().map(|_| Arc::new(crate::relay::State::default()));
+    #[cfg(not(windows))]
+    let relay = None;
+    let shell = Shell { pid: pid.clone(), fd: fd.clone(), command: spec.command.clone(), relay: relay.clone() };
     thread::Builder::new()
         .name("pty-writer".into())
-        .spawn(move || run(spec, &term, &pid, &fd, events, cmds))
+        .spawn(move || {
+            #[cfg(windows)]
+            if let (Some(wsl), Some(relay)) = (wsl, relay) {
+                let mut cmds = cmds;
+                let Some((size, mut early)) = first_size(&mut cmds) else { return };
+                if let Some(input) = &spec.input {
+                    early.insert(0, format!("{input}\r").into_bytes());
+                }
+                match crate::relay::run(&wsl, &term, size, &early, relay, &pid, events.clone(), cmds) {
+                    Ok(()) => return,
+                    Err(cmds) => {
+                        if spec.input.is_some() {
+                            early.remove(0);
+                        }
+                        return run(spec, &term, &pid, &fd, events, cmds, Some((size, early)));
+                    }
+                }
+            }
+            run(spec, &term, &pid, &fd, events, cmds, None)
+        })
         .expect("pty thread");
     shell
+}
+
+/// The pane's first size, and what was typed before it came.
+fn first_size(cmds: &mut mpsc::UnboundedReceiver<Cmd>) -> Option<(Size, Vec<Vec<u8>>)> {
+    let mut early = Vec::new();
+    loop {
+        match cmds.blocking_recv()? {
+            Cmd::Resize(size) => return Some((size, early)),
+            Cmd::Input(bytes) => early.push(bytes),
+        }
+    }
 }
 
 fn run(
@@ -192,16 +243,10 @@ fn run(
     shell_fd: &AtomicI32,
     events: mpsc::Sender<Event>,
     mut cmds: mpsc::UnboundedReceiver<Cmd>,
+    first: Option<(Size, Vec<Vec<u8>>)>,
 ) {
     // Start at the pane's real size, so the first prompt isn't drawn for 80x24.
-    let mut early = Vec::new();
-    let size = loop {
-        match cmds.blocking_recv() {
-            Some(Cmd::Resize(size)) => break size,
-            Some(Cmd::Input(bytes)) => early.push(bytes),
-            None => return,
-        }
-    };
+    let Some((size, mut early)) = first.or_else(|| first_size(&mut cmds)) else { return };
 
     let started = Instant::now();
     let pair = match native_pty_system().openpty(pty_size(size)) {
@@ -225,6 +270,8 @@ fn run(
     let shell = child.process_id().map(|pid| pid as i32);
     pid.store(shell.unwrap_or(0), Ordering::Relaxed);
     crate::log::log!("local shell started (pid {})", shell.unwrap_or(0));
+    #[cfg(windows)]
+    let _ = events.blocking_send(Event::Conpty);
     if let Some(fd) = terminal_copy(&*master) {
         shell_fd.store(fd, Ordering::Relaxed);
     }

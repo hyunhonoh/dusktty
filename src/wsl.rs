@@ -65,24 +65,27 @@ pub fn command(distro: Option<&str>, cwd: Option<&str>) -> String {
 /// --cd /srv`), the distribution (`None` inside for the default one); `None` for any
 /// other command, so one with more to it (`-u root`, `htop`) is kept as it is.
 pub fn distro_of(line: &str) -> Option<Option<String>> {
+    shell_parts(line).map(|(distro, _)| distro)
+}
+
+/// The same for such a line, with the folder it starts in (`~` for `wsl.exe ~`).
+pub fn shell_parts(line: &str) -> Option<(Option<String>, Option<String>)> {
     let words = crate::cli::windows_words(line);
     let program = words.first()?.rsplit(['\\', '/']).next()?.to_ascii_lowercase();
     if program != "wsl" && program != "wsl.exe" {
         return None;
     }
-    let mut distro = None;
+    let (mut distro, mut cwd) = (None, None);
     let mut rest = words.iter().skip(1);
     while let Some(word) = rest.next() {
         match word.as_str() {
-            "~" => {}
-            "--cd" => {
-                rest.next()?;
-            }
+            "~" => cwd = Some("~".to_string()),
+            "--cd" => cwd = Some(rest.next()?.clone()),
             "-d" | "--distribution" => distro = Some(rest.next()?.clone()),
             _ => return None,
         }
     }
-    Some(distro)
+    Some((distro, cwd))
 }
 
 /// Where `~/.ssh` is and whom to log in as by default, for dusktty's SSH.
@@ -384,6 +387,8 @@ mod tests {
         assert_eq!(distro_of("wsl.exe htop"), None);
         assert_eq!(distro_of("wsl.exe -u root ~"), None);
         assert_eq!(distro_of("powershell.exe"), None);
+        assert_eq!(shell_parts(&command(None, Some("/srv/my app"))), Some((None, Some("/srv/my app".into()))));
+        assert_eq!(shell_parts("wsl.exe ~"), Some((None, Some("~".into()))));
     }
 
     #[test]
