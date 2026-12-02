@@ -706,6 +706,7 @@ impl Workspace {
     /// A pane with a new shell, local or remote.
     fn open_pane(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Entity<TermView> {
         let c = backend::channels();
+        let local = matches!(launch, Launch::Local(_));
         let backend = match launch {
             Launch::Local(spec) => {
                 Backend::Local(pty::spawn(spec.clone(), self.config.term.clone(), c.shell_events, c.shell_cmds), spec)
@@ -717,6 +718,9 @@ impl Workspace {
             }
         };
         let view = self.add_pane(c.events, c.cmds, window, cx);
+        if local && cfg!(windows) {
+            view.update(cx, |view, _| view.use_legacy_keys());
+        }
         self.backends.insert(view.entity_id(), backend);
         view
     }
