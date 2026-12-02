@@ -42,11 +42,12 @@ scripts/bundle.sh                # target/release/dusktty.app → 응용 프로�
 ```
 
 **Windows는 미리보기입니다.** [Releases](https://github.com/hyunhonoh/dusktty/releases)에서 zip을 받아
-`dusktty.exe`를 실행합니다(서명되지 않아 SmartScreen 경고가 뜸). 직접 빌드하려면 Windows에서 `cargo build --release`.
+`dusktty.exe`를 실행합니다(서명되지 않아 SmartScreen 경고가 뜸). 직접 빌드하려면 Windows에서 `cargo build --release`(WSL 중계까지 넣으려면 먼저 `sh scripts/wsl-relay.sh`).
 기본 셸은 cmd이고, WSL은 팔레트(Ctrl+Shift+P)의 "새 탭: Ubuntu (WSL)"처럼 배포판마다 바로 열립니다(늘 WSL로 열려면
-설정에 `command = wsl.exe ~`). WSL 칸에서 분할하면 같은 폴더로 열리게 하려면 WSL의 `~/.bashrc`에
-`PROMPT_COMMAND='printf "\e]7;file://%s%s\e\\" "$HOSTNAME" "$PWD"'`를 넣습니다.
-설정 창의 "내장 SSH가 읽을 ~/.ssh"를 WSL로 두면(`ssh-config = wsl`) 내장 SSH가 WSL 안의 설정·키·known_hosts를 씁니다.
+설정에 `command = wsl.exe ~`). WSL 칸은 Windows의 가상 콘솔(ConPTY)을 거치지 않고 dusktty.exe에 든 작은 중계
+프로그램으로 WSL 안의 터미널에 바로 이어져, 키·마우스가 그대로 가고 분할한 칸은 같은 폴더에서 열립니다(처음 열 때
+`%LOCALAPPDATA%\dusktty`에 꺼내 둡니다). 내장 SSH(Ctrl+Shift+O)는 WSL 칸에서 열면 그 WSL 안의 `~/.ssh` 설정·키·known_hosts를,
+아니면 Windows의 것을 씁니다(설정 창 "내장 SSH가 읽을 ~/.ssh", `ssh-config = auto`·`windows`·`wsl`).
 WSL의 ssh-agent는 Windows에서 쓸 수 없어 암호 걸린 키는 접속할 때 묻습니다. 끝내기는 Ctrl+Shift+Q.
 
 ## 단축키

@@ -147,7 +147,7 @@ impl Default for Config {
             auto_secure_input: true,
             language: String::new(),
             start_in_english: true,
-            ssh_config: crate::wsl::SshConfig::Here,
+            ssh_config: crate::wsl::SshConfig::Auto,
         }
     }
 }
@@ -608,7 +608,7 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<(), String> {
         "shortcut-hint" => cfg.shortcut_hint = flag(key)?,
         "ghostty-config" => cfg.ghostty_config = flag(key)?,
         "start-in-english" => cfg.start_in_english = flag(key)?,
-        "ssh-config" => cfg.ssh_config = crate::wsl::SshConfig::parse(value).ok_or_else(|| bad("ssh-config (windows, wsl, wsl:<distribution>)"))?,
+        "ssh-config" => cfg.ssh_config = crate::wsl::SshConfig::parse(value).ok_or_else(|| bad("ssh-config (auto, windows, wsl, wsl:<distribution>)"))?,
         "foreground" => cfg.foreground = color(key)?,
         "background" => cfg.background = color(key)?,
         "cursor" | "cursor-color" => cfg.cursor = color(key)?,

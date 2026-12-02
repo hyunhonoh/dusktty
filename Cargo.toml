@@ -37,8 +37,9 @@ block = "0.1.6"
 [target.'cfg(windows)'.dependencies]
 # Already in the tree through GPUI; for the window's IME (English at start).
 raw-window-handle = "=0.6.2"
-# Already in the tree through GPUI; to tell whether there is a graphics card.
-windows = { version = "=0.61.3", features = ["Win32_Graphics_Dxgi"] }
+# Already in the tree through GPUI; to tell whether there is a graphics card, and
+# which program a shell runs.
+windows = { version = "=0.61.3", features = ["Win32_Graphics_Dxgi", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 
 [patch.crates-io]
 # GPUI 0.2.2 with a small change, marked "dusktty:" in src/window.rs (no examples or tests).

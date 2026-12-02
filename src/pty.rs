@@ -89,11 +89,18 @@ impl Shell {
             return relay.running();
         }
         let (fd, shell) = (self.fd.load(Ordering::Relaxed), self.pid.load(Ordering::Relaxed));
-        if fd < 0 || shell <= 0 {
+        if shell <= 0 {
             return false;
         }
-        let group = front_group(fd);
-        group > 0 && group != shell
+        #[cfg(windows)]
+        let _ = fd;
+        #[cfg(windows)]
+        return children::first(shell as u32).is_some();
+        #[cfg(not(windows))]
+        {
+            let group = if fd >= 0 { front_group(fd) } else { 0 };
+            group > 0 && group != shell
+        }
     }
 
     /// Whether a password is being asked for: the terminal doesn't echo but still
@@ -285,7 +292,7 @@ fn run(
     thread::Builder::new()
         .name("pty-reader".into())
         .spawn(move || {
-            read(reader, front.zip(shell), &output);
+            read(reader, front.zip(shell), shell, &output);
             let _ = read_done.send(());
         })
         .expect("pty thread");
@@ -330,14 +337,26 @@ fn run(
 
 /// `front`: the terminal and the shell's process, to notice a program giving the
 /// terminal back to the shell.
-fn read(mut reader: Box<dyn Read + Send>, front: Option<(libc::c_int, i32)>, events: &mpsc::Sender<Event>) {
+/// `shell`: on Windows, whose child processes are the programs it runs.
+fn read(mut reader: Box<dyn Read + Send>, front: Option<(libc::c_int, i32)>, shell: Option<i32>, events: &mpsc::Sender<Event>) {
     let mut buf = vec![0; 64 * 1024];
     let mut program_running = false;
+    #[cfg(windows)]
+    let mut program = children::Program::default();
+    #[cfg(not(windows))]
+    let _ = shell;
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        // Before this output, as below.
+        #[cfg(windows)]
+        if let Some(shell) = shell {
+            if program.ended(shell as u32) && events.blocking_send(Event::ProgramEnded).is_err() {
+                break;
+            }
+        }
         if let Some((fd, shell)) = front {
             let group = front_group(fd);
             let running = group > 0 && group != shell;
@@ -503,6 +522,90 @@ fn process_cwd(pid: i32) -> Option<PathBuf> {
 
 /// Our own copy of the terminal's descriptor, to ask who is in front. Windows'
 /// ConPTY has none to ask.
+/// Windows has no process group in front of a terminal: the programs a ConPTY shell
+/// runs (ssh.exe from PowerShell) are its child processes.
+#[cfg(windows)]
+mod children {
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+
+    /// Processes a shell has that aren't programs it runs.
+    const HELPERS: &[&str] = &["conhost.exe", "openconsole.exe", "wslhost.exe"];
+
+    /// How often a shell is looked at for a new program while output comes.
+    const LOOK_EVERY: Duration = Duration::from_millis(300);
+
+    /// A child process of `parent` that is a program it runs.
+    pub fn first(parent: u32) -> Option<u32> {
+        // SAFETY: a process snapshot walked with a correctly sized entry, then closed.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+            let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut found = None;
+            let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+            while more {
+                let name = String::from_utf16_lossy(&entry.szExeFile);
+                let name = name.trim_end_matches('\0').to_ascii_lowercase();
+                if entry.th32ParentProcessID == parent && !HELPERS.contains(&name.as_str()) {
+                    found = Some(entry.th32ProcessID);
+                    break;
+                }
+                more = Process32NextW(snapshot, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snapshot);
+            found
+        }
+    }
+
+    /// The program a shell runs, as the reader of its output last saw it.
+    pub struct Program {
+        running: Option<HANDLE>,
+        looked: Instant,
+    }
+
+    impl Default for Program {
+        fn default() -> Self {
+            Program { running: None, looked: Instant::now() - LOOK_EVERY }
+        }
+    }
+
+    impl Program {
+        /// Whether the program running has just ended, giving the shell back.
+        pub fn ended(&mut self, shell: u32) -> bool {
+            if let Some(process) = self.running {
+                // SAFETY: a handle we opened and still hold.
+                if unsafe { WaitForSingleObject(process, 0) } != WAIT_OBJECT_0 {
+                    return false;
+                }
+                // SAFETY: closed once.
+                let _ = unsafe { CloseHandle(process) };
+                self.running = None;
+                return true;
+            }
+            if self.looked.elapsed() >= LOOK_EVERY {
+                self.looked = Instant::now();
+                // SAFETY: a handle only to wait on, closed when it ends or we do.
+                self.running = first(shell).and_then(|pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok());
+            }
+            false
+        }
+    }
+
+    impl Drop for Program {
+        fn drop(&mut self) {
+            if let Some(process) = self.running.take() {
+                // SAFETY: closed once.
+                let _ = unsafe { CloseHandle(process) };
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 fn terminal_copy(master: &dyn portable_pty::MasterPty) -> Option<i32> {
     // SAFETY: duplicating a descriptor we hold; the copy is the caller's.

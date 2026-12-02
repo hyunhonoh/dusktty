@@ -65,7 +65,7 @@ pub fn parse(args: &[String]) -> Cli {
 
 /// A PuTTY-style address for the built-in SSH; `-pw` goes with it, in memory only.
 pub fn ssh_spec(target: &Target) -> ssh::Spec {
-    ssh::Spec { host: target.host.clone(), user: target.user.clone(), port: target.port, password: target.password.clone() }
+    ssh::Spec { host: target.host.clone(), user: target.user.clone(), port: target.port, password: target.password.clone(), home: None }
 }
 
 /// A command line without PuTTY/plink's `-pw <password>`, for anything that is kept

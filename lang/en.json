@@ -205,6 +205,7 @@
   "settings.running": "While Running",
   "settings.save_failed": "Couldn't save to the config file: {error}",
   "settings.ssh_config": "~/.ssh for the built-in SSH",
+  "settings.ssh_config_auto": "Auto (WSL in WSL panes)",
   "settings.start_in_english": "Start typing in English",
   "settings.system": "System",
   "settings.theme": "Theme",

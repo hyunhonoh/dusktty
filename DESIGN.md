@@ -76,6 +76,7 @@ src/
   log.rs        앱 로그
   gpu.rs        그래픽카드 없을 때 덜 그리기 (Windows)
   wsl.rs        WSL 배포판·탭, WSL의 ~/.ssh (Windows)
+  relay.rs      WSL 칸을 ConPTY 없이 잇는 중계(wsl-relay/의 dusktty-wsl)와의 틀
   keyboard.rs   시작할 때 영문, Windows 창 메시지(한/영 키, 조합, 프레임 간격)
 ```
 
@@ -351,8 +352,9 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
 
 - 쓰는 흐름: dusktty → WSL → `ssh`. `portable-pty`가 ConPTY를 처리한다. 빌드는 GitHub Actions(`windows.yml`, 손으로 실행).
 - ConPTY는 받은 키를 Windows 키 입력으로 바꾸고 못 읽는 건 버린다. 그래서 로컬 칸은 프로그램이 kitty 키보드나 modifyOtherKeys를 켜도 평범한 xterm 키를 보낸다(WSL→ssh→herdr→Claude Code에서 Backspace·Enter가 사라지던 것). 내장 SSH 칸은 ConPTY를 거치지 않아 그대로.
-- ConPTY 뒤의 프로그램은 dusktty가 볼 수 없다(맥은 pty 앞 프로세스 그룹으로 본다). 그래서 화면으로 짐작한다: 마우스 보고나 대체 화면이 켜진 채 이 PC의 셸이 OSC 7을 보내면(WSL `PROMPT_COMMAND`) 남은 모드를 끈다(ssh가 끊긴 뒤 마우스 움직임이 프롬프트에 찍히던 것). 닫기 전 확인도 대체 화면·마우스 보고·다른 호스트의 OSC 7이면 묻는다.
-- WSL은 `WSLENV`에 적힌 환경 변수만 넘기므로 `COLORTERM`·`TERM_PROGRAM`을 붙인다(TERM은 WSL 것 그대로).
+- ConPTY 뒤의 프로그램은 pty로는 볼 수 없다(맥은 pty 앞 프로세스 그룹으로 본다). cmd·PowerShell 칸은 셸의 자식 프로세스(`ssh.exe`)를 앞 프로그램으로 본다: 출력을 읽을 때 300ms마다 찾고, 찾으면 그 핸들이 끝났는지만 본다. 끝나면 남은 모드를 끄고(ssh가 끊긴 뒤 마우스 움직임이 프롬프트에 찍히던 것), 닫기 전에도 묻는다. 대체 화면·마우스 보고·다른 호스트의 OSC 7이 켜진 화면도 닫기 전에 묻는다.
+- WSL 칸은 ConPTY를 거치지 않는다(`relay.rs`, `wsl-relay/`): `dusktty-wsl`이 WSL 안에서 pty를 열어 로그인 셸을 띄우고 wsl.exe의 표준 입출력으로 틀(종류 1바이트·길이 4바이트)을 주고받는다. 키·마우스는 그대로 가고, 앞 프로그램(`tcgetpgrp`)·비밀번호 입력(termios)·셸 폴더(`/proc/pid/cwd`)를 알려 맥과 같이 남은 모드 끄기·닫기 전 확인·다시 붙는 명령·분할 폴더가 된다. 정적 musl 빌드(x86_64·aarch64, `scripts/wsl-relay.sh`, `rust-lld`)를 exe에 넣고 처음 쓸 때 `%LOCALAPPDATA%\dusktty\wsl-relay\버전`에 꺼내 `wslpath`로 실행한다(DrvFs에서 실행이 안 되면 `~/.cache`로 복사). 못 띄우면 ConPTY로. TERM은 배포판에 terminfo가 없으면 xterm-256color.
+- ConPTY로 여는 WSL은 `WSLENV`에 적힌 환경 변수만 넘기므로 `COLORTERM`·`TERM_PROGRAM`을 붙인다(TERM은 WSL 것 그대로).
 - 셸은 cmd. 설정 `command = wsl.exe ~`면 모든 새 칸이 WSL이다. `-e` 명령은 cmd를 거치지 않고 바로 실행한다(비밀번호의 `&|^%` 보호).
 - 화면: 시스템 제목 표시줄을 쓰고, 탭 줄은 탭이 둘 이상일 때만. 메뉴 막대가 없어 로그 폴더는 팔레트 "로그 폴더 열기".
   알림 센터·보안 입력 설정은 숨긴다.
@@ -370,10 +372,11 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
   `/home/…`)로 바꿔 넣는다. WSL 칸은 `command`가 `wsl.exe`이거나 셸이 OSC 7로 이 PC의 리눅스 폴더를 알린 칸.
 - WSL(`wsl.rs`): 설치된 배포판을 레지스트리(`HKCU\…\Lxss`)에서 읽어(WSL을 깨우지 않음) 팔레트에 "새 탭: 이름 (WSL)"로 내놓고,
   `wsl.exe -d 이름 --cd ~`를 PowerShell 없이 바로 띄운다(Windows Terminal 프로필처럼). 배포판이 있으면 "새 탭: 명령 프롬프트"도.
-  셸만 여는 WSL 칸(`wsl.exe`에 `~`·`--cd`·`-d`만 붙음)에서 분할·새 탭은 같은 배포판의 같은 폴더(OSC 7)로 열고, 세션에도
-  그 폴더로 저장한다. 그 밖의 옵션(`-u root`, 명령)이 붙은 칸은 손대지 않는다. Ubuntu의 bash는 OSC 7을 보내지 않아
-  `.bashrc`에 한 줄이 있어야 폴더가 따라온다(README). Docker Desktop 배포판은 뺀다.
-- `ssh-config = wsl`(또는 `wsl:배포판`, 설정 창의 "SSH 설정 폴더"): 내장 SSH가 배포판 안의 `~/.ssh`를 `\\wsl.localhost\배포판`
+  셸만 여는 WSL 칸(`wsl.exe`에 `~`·`--cd`·`-d`만 붙음)은 중계로 열고, 분할·새 탭은 같은 배포판의 같은 폴더(중계가 알려 줌,
+  ConPTY로 열렸으면 OSC 7)로 열고 세션에도 그 폴더로 저장한다. 그 밖의 옵션(`-u root`, 명령)이 붙은 칸은 손대지 않는다.
+  Docker Desktop 배포판은 뺀다.
+- `ssh-config = auto`(기본): 내장 SSH를 연 칸이 WSL이면 그 배포판, 아니면 이 PC의 `~/.ssh`. 접속마다 정해 `ssh::Spec`에 담아 두고,
+  그 접속에서 연 분할·다시 접속도 같은 것을 쓴다. `ssh-config = wsl`(또는 `wsl:배포판`, 설정 창의 "SSH 설정 폴더"): 내장 SSH가 배포판 안의 `~/.ssh`를 `\\wsl.localhost\배포판`
   (안 되면 `\\wsl$`)으로 읽고 known_hosts도 거기 쓴다. 리눅스 경로는 그 아래로, `/mnt/c/…`는 `C:\…`로 바꾼다. 기본 사용자·`%u`는
   WSL 사용자(`/etc/wsl.conf`의 `[user] default`, 없으면 레지스트리 `DefaultUid`를 `/etc/passwd`에서 찾음). 꺼져 있는 배포판은
   읽을 때 켜지므로(몇 초) 호스트 목록은 UI 스레드 밖에서("읽는 중" 안내), 접속은 tokio 작업 스레드 밖에서(`spawn_blocking`)

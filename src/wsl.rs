@@ -11,8 +11,11 @@ use crate::config;
 /// Where dusktty's SSH reads `~/.ssh` from (`ssh-config`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum SshConfig {
-    /// This machine's own (`windows`): `%USERPROFILE%\.ssh` on Windows.
+    /// The WSL distribution's of the pane it is opened from, else this machine's
+    /// (`auto`). Settled for each connection (`follow`).
     #[default]
+    Auto,
+    /// This machine's own (`windows`): `%USERPROFILE%\.ssh` on Windows.
     Here,
     /// A WSL distribution's (`wsl`): the default one, or the one named (`wsl:Ubuntu`).
     Wsl(Option<String>),
@@ -21,6 +24,7 @@ pub enum SshConfig {
 impl SshConfig {
     pub fn parse(value: &str) -> Option<SshConfig> {
         match value {
+            "auto" => Some(SshConfig::Auto),
             "windows" => Some(SshConfig::Here),
             "wsl" => Some(SshConfig::Wsl(None)),
             _ => value.strip_prefix("wsl:").filter(|name| !name.is_empty()).map(|name| SshConfig::Wsl(Some(name.to_string()))),
@@ -149,14 +153,33 @@ fn linux_to_windows(root: &str, path: &str) -> PathBuf {
 /// How long a WSL distribution that couldn't be read is left before trying again.
 const RETRY: Duration = Duration::from_secs(30);
 
-/// The `ssh-config` setting, and what came of finding its home: the home, or why
-/// not and when.
+/// The `ssh-config` setting, what `auto` follows now, and what came of finding each
+/// distribution's home: the home, or why not and when.
 struct Choice {
     setting: SshConfig,
-    found: Option<Result<SshHome, (String, Instant)>>,
+    following: SshConfig,
+    found: Vec<(SshConfig, Found)>,
 }
 
-static CHOICE: Mutex<Choice> = Mutex::new(Choice { setting: SshConfig::Here, found: None });
+/// A distribution's home, or why it couldn't be read and when.
+type Found = Result<SshHome, (String, Instant)>;
+
+impl Choice {
+    /// Here or a distribution: the one meant now.
+    fn meant(&self) -> SshConfig {
+        match self.setting {
+            SshConfig::Auto => self.following.clone(),
+            _ => self.setting.clone(),
+        }
+    }
+
+    fn found(&self) -> Option<&Found> {
+        let meant = self.meant();
+        self.found.iter().find(|(of, _)| *of == meant).map(|(_, found)| found)
+    }
+}
+
+static CHOICE: Mutex<Choice> = Mutex::new(Choice { setting: SshConfig::Auto, following: SshConfig::Here, found: Vec::new() });
 
 /// Held while a distribution is being read, so it is read once; `CHOICE` stays free
 /// for the UI thread meanwhile.
@@ -166,20 +189,27 @@ static FINDING: Mutex<()> = Mutex::new(());
 pub fn use_for_ssh(setting: &SshConfig) {
     let mut choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
     if choice.setting != *setting {
-        *choice = Choice { setting: setting.clone(), found: None };
+        choice.setting = setting.clone();
+        choice.found.clear();
     }
+}
+
+/// With `auto`, where the connection about to be opened is from: a WSL shell's
+/// distribution (`Wsl`), or this machine (`Here`).
+pub fn follow(context: SshConfig) {
+    CHOICE.lock().unwrap_or_else(|e| e.into_inner()).following = context;
 }
 
 /// Whether `ssh_home` would answer at once: no WSL distribution to read first.
 pub fn ssh_home_ready() -> bool {
     let choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-    choice.setting == SshConfig::Here || choice.found.is_some()
+    choice.meant() == SshConfig::Here || choice.found().is_some()
 }
 
 /// Why the WSL distribution's `~/.ssh` couldn't be read, when it is meant to be.
 pub fn ssh_home_problem() -> Option<String> {
     let choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-    match &choice.found {
+    match choice.found() {
         Some(Err((why, _))) => Some(why.clone()),
         _ => None,
     }
@@ -193,11 +223,11 @@ pub fn ssh_home() -> SshHome {
     // What is known, without waiting on a read in progress elsewhere.
     let known = || -> Result<SshHome, SshConfig> {
         let choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-        match (&choice.setting, &choice.found) {
+        match (choice.meant(), choice.found()) {
             (SshConfig::Here, _) => Ok(SshHome::here()),
             (_, Some(Ok(home))) => Ok(home.clone()),
             (_, Some(Err((_, when)))) if when.elapsed() < RETRY => Ok(SshHome::here()),
-            (setting, _) => Err(setting.clone()),
+            (meant, _) => Err(meant),
         }
     };
     if let Ok(home) = known() {
@@ -216,10 +246,8 @@ pub fn ssh_home() -> SshHome {
         Err(why) => crate::log::log!("ssh-config = wsl: {why}"),
     }
     let mut choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-    // The setting changed meanwhile: what was found is for the old one.
-    if choice.setting == setting {
-        choice.found = Some(found.clone().map_err(|why| (why, Instant::now())));
-    }
+    choice.found.retain(|(of, _)| *of != setting);
+    choice.found.push((setting, found.clone().map_err(|why| (why, Instant::now()))));
     found.unwrap_or_else(|_| SshHome::here())
 }
 
@@ -369,6 +397,7 @@ mod tests {
 
     #[test]
     fn settings() {
+        assert_eq!(SshConfig::parse("auto"), Some(SshConfig::Auto));
         assert_eq!(SshConfig::parse("windows"), Some(SshConfig::Here));
         assert_eq!(SshConfig::parse("wsl"), Some(SshConfig::Wsl(None)));
         assert_eq!(SshConfig::parse("wsl:Ubuntu-22.04"), Some(SshConfig::Wsl(Some("Ubuntu-22.04".into()))));

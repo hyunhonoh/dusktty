@@ -722,7 +722,11 @@ impl TermView {
         // Leaving the alternate screen also restores the saved cursor, so on the
         // normal screen it would throw the cursor to the top (between the commands
         // of `a; b`, the shell is in front for a moment).
-        if self.term.active_screen().ok() == Some(Screen::Alternate) {
+        let alternate = self.term.active_screen().ok() == Some(Screen::Alternate);
+        if alternate || self.term.is_mouse_tracking().unwrap_or(false) {
+            crate::log::log!("a program ended leaving the alternate screen or mouse reports on: turned off");
+        }
+        if alternate {
             self.show("\x1b[?1049l");
         }
         self.show(PROGRAM_LEFTOVERS_OFF);

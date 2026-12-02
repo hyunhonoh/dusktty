@@ -232,8 +232,11 @@ impl State {
         // SAFETY: plain queries on our own terminal; termios is plain data.
         let group = unsafe { libc::tcgetpgrp(master) };
         let front = (group > 0 && group != shell).then_some(group);
+        // Read again until the program has started: just after the shell forks, the
+        // group is still the shell's copy (`-bash`).
+        let started = |command: &[Vec<u8>]| command.first().is_some_and(|w| !w.starts_with(b"-"));
         let command = match front {
-            Some(group) if last.front == Some(group) => last.command.clone(),
+            Some(group) if last.front == Some(group) && started(&last.command) => last.command.clone(),
             Some(group) => std::fs::read(format!("/proc/{group}/cmdline"))
                 .map(|line| line.split(|&b| b == 0).filter(|w| !w.is_empty()).map(<[u8]>::to_vec).collect())
                 .unwrap_or_default(),

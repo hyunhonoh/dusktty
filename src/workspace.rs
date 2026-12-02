@@ -711,7 +711,9 @@ impl Workspace {
             Launch::Local(spec) => {
                 Backend::Local(pty::spawn(spec.clone(), self.config.term.clone(), c.shell_events, c.shell_cmds), spec)
             }
-            Launch::Remote(spec) => {
+            Launch::Remote(mut spec) => {
+                let home = spec.home.get_or_insert_with(|| self.ssh_context()).clone();
+                crate::wsl::follow(home);
                 let pane = ssh::Pane { events: c.shell_events, cmds: c.shell_cmds };
                 let connection = ssh::open(spec.clone(), self.config.term.clone(), pane);
                 Backend::Remote { spec, connection }
@@ -726,6 +728,7 @@ impl Workspace {
     fn reconnect(&mut self, view: &Entity<TermView>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Backend::Remote { spec, .. }) = self.backends.get(&view.entity_id()) else { return };
         let spec = spec.clone();
+        crate::wsl::follow(spec.home.clone().unwrap_or_default());
         let c = backend::channels();
         let pane = ssh::Pane { events: c.shell_events, cmds: c.shell_cmds };
         let connection = ssh::open(spec.clone(), self.config.term.clone(), pane);
@@ -752,6 +755,23 @@ impl Workspace {
         }
         // Ghostty's `command` is what every new pane runs (`wsl.exe` on Windows).
         Launch::Local(pty::Spec { command: self.config.command.clone(), cwd: self.focused_cwd(cx), ..Default::default() })
+    }
+
+    /// Where a connection opened now is from, for `ssh-config = auto`: the focused
+    /// pane's WSL distribution, the `~/.ssh` of the connection it shows, or this machine.
+    fn ssh_context(&self) -> crate::wsl::SshConfig {
+        let focused = self.tabs.get(self.active).map(|t| t.focused.entity_id());
+        match focused.and_then(|id| self.backends.get(&id)) {
+            Some(Backend::Remote { spec, .. }) => spec.home.clone().unwrap_or(crate::wsl::SshConfig::Here),
+            Some(backend) => {
+                let command = backend.local().and_then(|s| s.command.as_deref()).filter(|_| cfg!(windows));
+                match command.and_then(crate::wsl::distro_of) {
+                    Some(distro) => crate::wsl::SshConfig::Wsl(distro),
+                    None => crate::wsl::SshConfig::Here,
+                }
+            }
+            None => crate::wsl::SshConfig::Here,
+        }
     }
 
     /// The folder the focused pane is in, for a new pane to start in: where its shell
@@ -806,6 +826,7 @@ impl Workspace {
                     return true;
                 }
                 self.reading_hosts = true;
+                crate::wsl::follow(self.ssh_context());
                 if !crate::wsl::ssh_home_ready() {
                     self.notice(t!("host.reading_wsl"), cx);
                 }

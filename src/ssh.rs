@@ -31,6 +31,9 @@ pub struct Spec {
     pub user: Option<String>,
     pub port: Option<u16>,
     pub password: Option<String>,
+    /// Whose `~/.ssh` it reads (`ssh-config = auto` follows the pane it was opened
+    /// from); `None` until it is opened.
+    pub home: Option<crate::wsl::SshConfig>,
 }
 
 impl fmt::Debug for Spec {
@@ -67,7 +70,7 @@ impl Spec {
         if host.is_empty() || host.contains(char::is_whitespace) {
             return None;
         }
-        Some(Spec { host: host.to_string(), user, port, password: None })
+        Some(Spec { host: host.to_string(), user, port, password: None, home: None })
     }
 
     /// The destination as written back to a layout and shown on a tab, never the password.

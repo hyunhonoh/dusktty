@@ -332,8 +332,12 @@ impl Render for SettingsView {
                             _ => distros.iter().find(|d| d.default).or(distros.first()).map(|d| d.name.clone()),
                         };
                         distro.map(|distro| {
-                            let wsl = config.ssh_config != crate::wsl::SshConfig::Here;
-                            let options = [("Windows".to_string(), "windows", !wsl), (format!("WSL ({distro})"), "wsl", wsl)];
+                            let (auto, here) = (crate::wsl::SshConfig::Auto, crate::wsl::SshConfig::Here);
+                            let options = [
+                                (t!("settings.ssh_config_auto").to_string(), "auto", config.ssh_config == auto),
+                                ("Windows".to_string(), "windows", config.ssh_config == here),
+                                (format!("WSL ({distro})"), "wsl", !matches!(config.ssh_config, crate::wsl::SshConfig::Auto | crate::wsl::SshConfig::Here)),
+                            ];
                             let choice = div().flex().gap(px(4.)).children(options.map(|(label, value, on)| {
                                 // Picking the one already on keeps a distribution named in the file.
                                 c.segment(SharedString::from(format!("ssh-config-{value}")), label, on)

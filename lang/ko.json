@@ -205,6 +205,7 @@
   "settings.running": "실행 중일 때",
   "settings.save_failed": "설정 파일에 저장하지 못했습니다: {error}",
   "settings.ssh_config": "내장 SSH가 읽을 ~/.ssh",
+  "settings.ssh_config_auto": "자동 (WSL 칸이면 WSL)",
   "settings.start_in_english": "시작할 때 영문 입력",
   "settings.system": "시스템",
   "settings.theme": "테마",
