@@ -219,6 +219,7 @@ pub fn spawn(spec: Spec, term: String, events: mpsc::Sender<Event>, cmds: mpsc::
                 match crate::relay::run(&wsl, &term, size, &early, relay, &pid, events.clone(), cmds) {
                     Ok(()) => return,
                     Err(cmds) => {
+                        let _ = events.blocking_send(Event::Notice(t!("pty.wsl_relay_fallback").into()));
                         if spec.input.is_some() {
                             early.remove(0);
                         }
@@ -528,20 +529,37 @@ fn process_cwd(pid: i32) -> Option<PathBuf> {
 mod children {
     use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
-    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
 
     /// Processes a shell has that aren't programs it runs.
     const HELPERS: &[&str] = &["conhost.exe", "openconsole.exe", "wslhost.exe"];
 
     /// How often a shell is looked at for a new program while output comes.
-    const LOOK_EVERY: Duration = Duration::from_millis(300);
+    const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+    /// When a process started, to tell a shell's child from a process left by an
+    /// earlier one with the same id.
+    fn started(pid: u32) -> Option<u64> {
+        // SAFETY: a query handle, closed after reading plain data.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let got = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user);
+            let _ = CloseHandle(process);
+            got.ok()?;
+            Some(((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64)
+        }
+    }
 
     /// A child process of `parent` that is a program it runs.
     pub fn first(parent: u32) -> Option<u32> {
+        let born = started(parent)?;
         // SAFETY: a process snapshot walked with a correctly sized entry, then closed.
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
@@ -551,7 +569,8 @@ mod children {
             while more {
                 let name = String::from_utf16_lossy(&entry.szExeFile);
                 let name = name.trim_end_matches('\0').to_ascii_lowercase();
-                if entry.th32ParentProcessID == parent && !HELPERS.contains(&name.as_str()) {
+                let child = entry.th32ParentProcessID == parent && !HELPERS.contains(&name.as_str());
+                if child && started(entry.th32ProcessID).is_some_and(|t| t >= born) {
                     found = Some(entry.th32ProcessID);
                     break;
                 }
@@ -585,7 +604,11 @@ mod children {
                 // SAFETY: closed once.
                 let _ = unsafe { CloseHandle(process) };
                 self.running = None;
-                return true;
+                // Another (one left in the background, or the one in front) may run
+                // still: then the shell isn't back yet.
+                self.looked = Instant::now();
+                self.running = first(shell).and_then(|pid| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok());
+                return self.running.is_none();
             }
             if self.looked.elapsed() >= LOOK_EVERY {
                 self.looked = Instant::now();

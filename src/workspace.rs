@@ -452,9 +452,10 @@ impl Workspace {
     /// Panes for a layout node; the first pane is the one to focus.
     fn build(&mut self, node: &layout::Node, window: &mut Window, cx: &mut Context<Self>) -> (Node, Entity<TermView>) {
         match node {
-            layout::Node::Pane { cwd, input, command, ssh } => {
+            layout::Node::Pane { cwd, input, command, ssh, ssh_config } => {
                 let remote = ssh.as_deref().map(|dest| (dest, ssh::Spec::parse(dest)));
-                if let Some((_, Some(spec))) = remote {
+                if let Some((_, Some(mut spec))) = remote.clone() {
+                    spec.home = ssh_config.as_deref().and_then(crate::wsl::SshConfig::parse);
                     let view = self.open_pane(Launch::Remote(spec), window, cx);
                     return (Node::Pane(view.clone()), view);
                 }
@@ -512,10 +513,16 @@ impl Workspace {
             Node::Pane(view) => {
                 let backend = self.backends.get(&view.entity_id());
                 if let Some(Backend::Remote { spec, .. }) = backend {
-                    return layout::Node::Pane { cwd: None, input: None, command: None, ssh: Some(spec.destination()) };
+                    return layout::Node::Pane {
+                        cwd: None,
+                        input: None,
+                        command: None,
+                        ssh: Some(spec.destination()),
+                        ssh_config: spec.home.as_ref().map(crate::wsl::SshConfig::name),
+                    };
                 }
                 let Some(Backend::Local(shell, spec)) = backend else {
-                    return layout::Node::Pane { cwd: None, input: None, command: None, ssh: None };
+                    return layout::Node::Pane { cwd: None, input: None, command: None, ssh: None, ssh_config: None };
                 };
                 // Never started: keep what it was to start with.
                 let (cwd, input) = if shell.started() {
@@ -533,7 +540,7 @@ impl Workspace {
                         command = Some(crate::wsl::command(distro.as_deref(), Some(&folder)));
                     }
                 }
-                layout::Node::Pane { cwd: cwd.map(|p| p.display().to_string()), input, command, ssh: None }
+                layout::Node::Pane { cwd: cwd.map(|p| p.display().to_string()), input, command, ssh: None, ssh_config: None }
             }
             Node::Split { axis, ratio, first, second, .. } => layout::Node::Split {
                 direction: match axis {
@@ -712,8 +719,7 @@ impl Workspace {
                 Backend::Local(pty::spawn(spec.clone(), self.config.term.clone(), c.shell_events, c.shell_cmds), spec)
             }
             Launch::Remote(mut spec) => {
-                let home = spec.home.get_or_insert_with(|| self.ssh_context()).clone();
-                crate::wsl::follow(home);
+                spec.home.get_or_insert_with(|| self.ssh_context());
                 let pane = ssh::Pane { events: c.shell_events, cmds: c.shell_cmds };
                 let connection = ssh::open(spec.clone(), self.config.term.clone(), pane);
                 Backend::Remote { spec, connection }
@@ -728,7 +734,6 @@ impl Workspace {
     fn reconnect(&mut self, view: &Entity<TermView>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Backend::Remote { spec, .. }) = self.backends.get(&view.entity_id()) else { return };
         let spec = spec.clone();
-        crate::wsl::follow(spec.home.clone().unwrap_or_default());
         let c = backend::channels();
         let pane = ssh::Pane { events: c.shell_events, cmds: c.shell_cmds };
         let connection = ssh::open(spec.clone(), self.config.term.clone(), pane);
@@ -826,19 +831,22 @@ impl Workspace {
                     return true;
                 }
                 self.reading_hosts = true;
-                crate::wsl::follow(self.ssh_context());
-                if !crate::wsl::ssh_home_ready() {
+                let from = self.ssh_context();
+                if !crate::wsl::ssh_home_ready(&from) {
                     self.notice(t!("host.reading_wsl"), cx);
                 }
                 cx.spawn_in(window, async move |this, cx| {
-                    let names = cx.background_executor().spawn(async { crate::hosts::names() }).await;
+                    let names = {
+                        let from = from.clone();
+                        cx.background_executor().spawn(async move { crate::hosts::names(&crate::wsl::ssh_home(&from)) }).await
+                    };
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.reading_hosts = false;
                         // Something else opened meanwhile: the list isn't wanted any more.
                         if this.palette.is_some() {
                             return;
                         }
-                        let problem = crate::wsl::ssh_home_problem();
+                        let problem = crate::wsl::ssh_home_problem(&from);
                         if let Some(why) = &problem {
                             this.notice(&t!("ssh.wsl_unreadable", why = why), cx);
                         }

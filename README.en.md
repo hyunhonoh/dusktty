@@ -46,7 +46,9 @@ scripts/bundle.sh                # target/release/dusktty.app → move it to App
 each WSL distribution opens straight from the palette (Ctrl+Shift+P, "New Tab: Ubuntu (WSL)"), or always with
 `command = wsl.exe ~`. A WSL pane doesn't go through Windows' pseudo console (ConPTY): a small relay carried in
 dusktty.exe (written out to `%LOCALAPPDATA%\dusktty` on first use) joins it to a terminal inside WSL, so keys and the
-mouse go through as typed and splits open in the same folder. The built-in SSH (Ctrl+Shift+O) opened from a WSL pane uses
+mouse go through as typed and splits open in the same folder. If the relay can't start (antivirus, say), the pane says
+so and goes through the console as before; for its splits to follow the folder, add
+`PROMPT_COMMAND='printf "\e]7;file://%s%s\e\\" "$HOSTNAME" "$PWD"'` to `~/.bashrc` in WSL. The built-in SSH (Ctrl+Shift+O) opened from a WSL pane uses
 the config, keys and known_hosts inside that WSL, and Windows' own elsewhere ("~/.ssh for the built-in SSH" in the
 settings: `ssh-config = auto`, `windows` or `wsl`). WSL's ssh-agent can't be reached from Windows, so a key with a passphrase asks for it when
 connecting. Quit with Ctrl+Shift+Q.

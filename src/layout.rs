@@ -52,6 +52,9 @@ pub enum Node {
         /// instead of a local one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ssh: Option<String>,
+        /// Whose `~/.ssh` that SSH reads (`windows`, `wsl:Ubuntu`), as `ssh-config` writes it.
+        #[serde(default, rename = "ssh-config", skip_serializing_if = "Option::is_none")]
+        ssh_config: Option<String>,
     },
     Split {
         /// `right` puts `second` right of `first`, `down` below it.
@@ -185,7 +188,7 @@ mod tests {
         assert_eq!((*direction, *ratio), (Direction::Right, 0.5));
         let Node::Split { ratio, second, .. } = second.as_ref() else { panic!() };
         assert_eq!(*ratio, 0.6);
-        assert_eq!(**second, Node::Pane { cwd: Some("~/lab".into()), input: Some("ssh node4".into()), command: None, ssh: None });
+        assert_eq!(**second, Node::Pane { cwd: Some("~/lab".into()), input: Some("ssh node4".into()), command: None, ssh: None, ssh_config: None });
         assert_eq!(layout.active, 0);
     }
 
@@ -193,8 +196,8 @@ mod tests {
     fn round_trip() {
         let layout = Layout {
             tabs: vec![
-                Node::Pane { cwd: Some("/tmp".into()), input: None, command: Some("htop".into()), ssh: None },
-                Node::Pane { cwd: None, input: None, command: None, ssh: Some("root@node1".into()) },
+                Node::Pane { cwd: Some("/tmp".into()), input: None, command: Some("htop".into()), ssh: None, ssh_config: None },
+                Node::Pane { cwd: None, input: None, command: None, ssh: Some("root@node1".into()), ssh_config: None },
             ],
             names: vec!["work".into(), String::new()],
             active: 0,

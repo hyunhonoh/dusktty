@@ -7,15 +7,19 @@
 //! (`src/relay.rs` in dusktty is the other end):
 //! - from dusktty: INPUT (bytes for the terminal), SIZE (columns, rows, width and
 //!   height in pixels, little-endian u16s); the end of stdin closes the pane.
-//! - to dusktty: HELLO first, OUTPUT (bytes from the terminal), STATE (what the
-//!   terminal is doing, sent when it changes, before the output that follows it),
-//!   EXIT (the shell's status as a little-endian i32) last.
+//! - to dusktty: HELLO first (`dusktty-wsl` and the protocol's version, so it can be
+//!   told from anything WSL prints first), OUTPUT (bytes from the terminal), STATE
+//!   (what the terminal is doing, sent when it changes, before the output that
+//!   follows it), EXIT (the shell's status as a little-endian i32) last.
 //!
 //! Arguments: TERM, columns, rows, width, height, dusktty's version.
 
 use std::ffi::{CString, OsString};
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::io::FromRawFd;
 use std::time::{Duration, Instant};
 
 const INPUT: u8 = 1;
@@ -26,37 +30,68 @@ const STATE: u8 = 2;
 const EXIT: u8 = 3;
 const HELLO: u8 = 4;
 
-/// The protocol's version, in HELLO.
-const VERSION: u8 = 1;
+/// HELLO's payload: who this is, and the protocol's version.
+const HELLO_PAYLOAD: &[u8] = b"dusktty-wsl\x01";
 
 /// How long the output of a shell that has exited is still read: a program left in
 /// the background may keep the terminal open forever.
 const DRAIN: Duration = Duration::from_millis(300);
+
+/// How often the whole state is looked at while output comes; the program in front
+/// is asked about for every piece of output, so its end is told before the prompt.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// How long to wait for something to happen before looking at the state again:
+/// often while the terminal is in use, rarely once it has been quiet for a while.
+const AWAKE: libc::c_int = 100;
+const ASLEEP: libc::c_int = 1000;
+const QUIET: Duration = Duration::from_secs(2);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
     let number = |i: usize, default: u16| arg(i).parse().unwrap_or(default);
     let size = libc::winsize { ws_col: number(1, 80), ws_row: number(2, 24), ws_xpixel: number(3, 0), ws_ypixel: number(4, 0) };
-    let mut out = io::stdout().lock();
-    if send(&mut out, HELLO, &[VERSION]).is_err() {
+    let mut out = Out::new();
+    out.frame(HELLO, HELLO_PAYLOAD);
+    if out.flush().is_err() {
         return;
     }
     let status = match Terminal::open(arg(0), arg(5), &size) {
         Ok(terminal) => terminal.relay(&mut out),
         Err(e) => {
-            let _ = send(&mut out, OUTPUT, format!("dusktty-wsl: {e}\r\n").as_bytes());
+            out.frame(OUTPUT, format!("dusktty-wsl: {e}\r\n").as_bytes());
             1
         }
     };
-    let _ = send(&mut out, EXIT, &status.to_le_bytes());
+    out.frame(EXIT, &status.to_le_bytes());
+    let _ = out.flush();
 }
 
-fn send(out: &mut impl Write, kind: u8, payload: &[u8]) -> io::Result<()> {
-    out.write_all(&[kind])?;
-    out.write_all(&(payload.len() as u32).to_le_bytes())?;
-    out.write_all(payload)?;
-    out.flush()
+/// Frames for dusktty, gathered and written to stdout whole: std's stdout buffers by
+/// line and would split a frame into several writes, each a message through WSL.
+struct Out {
+    stdout: ManuallyDrop<File>,
+    buf: Vec<u8>,
+}
+
+impl Out {
+    fn new() -> Out {
+        // SAFETY: descriptor 1 is open for the whole program and never closed here.
+        Out { stdout: ManuallyDrop::new(unsafe { File::from_raw_fd(1) }), buf: Vec::with_capacity(70 * 1024) }
+    }
+
+    fn frame(&mut self, kind: u8, payload: &[u8]) {
+        self.buf.push(kind);
+        self.buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        self.buf.extend_from_slice(payload);
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let result = self.stdout.write_all(&self.buf);
+        self.buf.clear();
+        result
+    }
 }
 
 struct Terminal {
@@ -78,8 +113,11 @@ impl Terminal {
         // A login shell, as WSL starts it: `-bash`.
         let argv0 = CString::new(format!("-{name}")).map_err(io::Error::other)?;
         let env = environment(term, version);
-        // SAFETY: the child only calls async-signal-safe functions before exec; this
-        // program has a single thread.
+        // Made before the fork: the child only calls async-signal-safe functions.
+        let argv = [argv0.as_ptr(), std::ptr::null()];
+        let envp: Vec<*const libc::c_char> = env.iter().map(|e| e.as_ptr()).chain([std::ptr::null()]).collect();
+        const FAILED: &[u8] = b"dusktty-wsl: the login shell didn't start\r\n";
+        // SAFETY: as above, in a program with a single thread.
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             return Err(io::Error::last_os_error());
@@ -94,9 +132,11 @@ impl Terminal {
                 }
                 libc::close(slave);
                 libc::close(master);
-                let argv = [argv0.as_ptr(), std::ptr::null()];
-                let envp: Vec<*const libc::c_char> = env.iter().map(|e| e.as_ptr()).chain([std::ptr::null()]).collect();
+                // Rust ignores SIGPIPE, and an ignored signal stays ignored through
+                // exec: `yes | head -1` would complain of a broken pipe.
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
                 libc::execve(program.as_ptr(), argv.as_ptr(), envp.as_ptr());
+                libc::write(2, FAILED.as_ptr().cast(), FAILED.len());
                 libc::_exit(127);
             }
         }
@@ -106,12 +146,14 @@ impl Terminal {
     }
 
     /// Relays until the shell ends or dusktty goes away; the shell's status.
-    fn relay(&self, out: &mut impl Write) -> i32 {
+    fn relay(&self, out: &mut Out) -> i32 {
         let mut stdin = io::stdin().lock();
         let mut frames = Vec::new();
         let mut pending: Vec<u8> = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut state = State::default();
+        let mut looked = Instant::now() - LOOK_EVERY;
+        let mut active = Instant::now();
         let mut exited: Option<(i32, Instant)> = None;
         // SAFETY: our own descriptor; writes to it must not wait on a shell that
         // isn't reading while its output waits on us.
@@ -126,8 +168,9 @@ impl Terminal {
                 libc::pollfd { fd: self.master, events: libc::POLLIN | if pending.is_empty() { 0 } else { libc::POLLOUT }, revents: 0 },
                 libc::pollfd { fd: 0, events: if exited.is_some() { 0 } else { libc::POLLIN }, revents: 0 },
             ];
+            let wait = if exited.is_some() || active.elapsed() < QUIET { AWAKE } else { ASLEEP };
             // SAFETY: two valid pollfds.
-            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, 100) };
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) };
             if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 return 1;
             }
@@ -137,26 +180,33 @@ impl Terminal {
                 }
             }
             if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-                // SAFETY: reading into our own buffer.
-                let n = unsafe { libc::read(self.master, buf.as_mut_ptr().cast(), buf.len()) };
+                // All there is now, as one frame.
+                let mut n = 0;
+                while n < buf.len() {
+                    // SAFETY: reading into our own buffer, after what is already there.
+                    let got = unsafe { libc::read(self.master, buf[n..].as_mut_ptr().cast(), buf.len() - n) };
+                    if got <= 0 {
+                        break;
+                    }
+                    n += got as usize;
+                }
                 if n > 0 {
+                    active = Instant::now();
                     // Before the output: it may be the shell's prompt after a program
                     // that left its modes on.
-                    if self.report(&mut state, out).is_err() || send(out, OUTPUT, &buf[..n as usize]).is_err() {
+                    self.report(&mut state, &mut looked, false, out);
+                    out.frame(OUTPUT, &buf[..n]);
+                    if out.flush().is_err() {
                         return self.hang_up();
                     }
                 } else if exited.is_some() {
                     // Everything on the terminal has closed it.
                     return exited.map_or(0, |(status, _)| status);
                 }
-            } else if ready == 0 && self.report(&mut state, out).is_err() {
-                return self.hang_up();
-            }
-            if fds[0].revents & libc::POLLOUT != 0 && !pending.is_empty() {
-                // SAFETY: writing from our own buffer.
-                let n = unsafe { libc::write(self.master, pending.as_ptr().cast(), pending.len()) };
-                if n > 0 {
-                    pending.drain(..n as usize);
+            } else if ready == 0 {
+                self.report(&mut state, &mut looked, true, out);
+                if out.flush().is_err() {
+                    return self.hang_up();
                 }
             }
             if fds[1].revents & (libc::POLLIN | libc::POLLHUP) != 0 {
@@ -164,6 +214,7 @@ impl Terminal {
                     Ok(0) | Err(_) => return self.hang_up(),
                     Ok(n) => frames.extend_from_slice(&buf[..n]),
                 }
+                active = Instant::now();
                 while let Some((kind, payload)) = take_frame(&mut frames) {
                     match kind {
                         INPUT => pending.extend_from_slice(&payload),
@@ -175,6 +226,14 @@ impl Terminal {
                         }
                         _ => {}
                     }
+                }
+            }
+            // Typing goes in at once; what the terminal can't take yet waits for room.
+            if !pending.is_empty() {
+                // SAFETY: writing from our own buffer.
+                let n = unsafe { libc::write(self.master, pending.as_ptr().cast(), pending.len()) };
+                if n > 0 {
+                    pending.drain(..n as usize);
                 }
             }
         }
@@ -203,14 +262,20 @@ impl Terminal {
         0
     }
 
-    /// Sends the terminal's state if it has changed.
-    fn report(&self, last: &mut State, out: &mut impl Write) -> io::Result<()> {
-        let now = State::of(self.master, self.shell, last);
+    /// Frames the terminal's state if it has changed. The program in front is asked
+    /// about every time; the rest when that changed, every `LOOK_EVERY`, or `always`.
+    fn report(&self, last: &mut State, looked: &mut Instant, always: bool, out: &mut Out) {
+        // SAFETY: a plain query on our own terminal.
+        let group = unsafe { libc::tcgetpgrp(self.master) };
+        if !always && group == last.group && looked.elapsed() < LOOK_EVERY {
+            return;
+        }
+        *looked = Instant::now();
+        let now = State::of(self.master, self.shell, group, last);
         if now != *last {
             *last = now;
-            send(out, STATE, &last.encode())?;
+            out.frame(STATE, &last.encode());
         }
-        Ok(())
     }
 }
 
@@ -218,6 +283,8 @@ impl Terminal {
 /// and the shell's folder.
 #[derive(Default, PartialEq)]
 struct State {
+    /// The process group in front, the shell's or not.
+    group: libc::pid_t,
     /// The process group in front, when it isn't the shell's.
     front: Option<libc::pid_t>,
     /// Its command line.
@@ -228,9 +295,7 @@ struct State {
 }
 
 impl State {
-    fn of(master: libc::c_int, shell: libc::pid_t, last: &State) -> State {
-        // SAFETY: plain queries on our own terminal; termios is plain data.
-        let group = unsafe { libc::tcgetpgrp(master) };
+    fn of(master: libc::c_int, shell: libc::pid_t, group: libc::pid_t, last: &State) -> State {
         let front = (group > 0 && group != shell).then_some(group);
         // Read again until the program has started: just after the shell forks, the
         // group is still the shell's copy (`-bash`).
@@ -242,10 +307,11 @@ impl State {
                 .unwrap_or_default(),
             None => Vec::new(),
         };
+        // SAFETY: a plain query on our own terminal; termios is plain data.
         let mut t: libc::termios = unsafe { std::mem::zeroed() };
         let password = unsafe { libc::tcgetattr(master, &mut t) } == 0 && t.c_lflag & libc::ECHO == 0 && t.c_lflag & libc::ICANON != 0;
         let cwd = std::fs::read_link(format!("/proc/{shell}/cwd")).map(|p| p.into_os_string().into_vec()).unwrap_or_default();
-        State { front, command, password, cwd }
+        State { group, front, command, password, cwd }
     }
 
     /// Whether a program is in front, whether a password is asked for, the shell's

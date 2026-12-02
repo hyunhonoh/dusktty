@@ -16,6 +16,8 @@ jobs:
       # root keeps them under Windows' path length limit. On the checkout's drive,
       # as the cache below names it relative to the checkout (D:\a\dusktty\dusktty).
       CARGO_TARGET_DIR: D:\t
+      # The exe must carry the WSL relay (build.rs).
+      DUSKTTY_WSL_RELAY: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

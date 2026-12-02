@@ -68,18 +68,16 @@ pub enum Strict {
     No,
 }
 
-/// The lines that apply to `name`, from `~/.ssh/config`.
-pub fn resolve(name: &str) -> Host {
-    let home = crate::wsl::ssh_home();
-    let text = read(&home, &home.local("~/.ssh/config"), 0);
-    resolve_in(&home, &text, name)
+/// The lines that apply to `name`, from `~/.ssh/config` in `home`.
+pub fn resolve(home: &SshHome, name: &str) -> Host {
+    let text = read(home, &home.local("~/.ssh/config"), 0);
+    resolve_in(home, &text, name)
 }
 
 /// The names of the `Host` entries that are one host (no wildcards), in file order.
 /// Not for the UI thread: a WSL distribution's may take starting it.
-pub fn names() -> Vec<String> {
-    let home = crate::wsl::ssh_home();
-    names_in(&read(&home, &home.local("~/.ssh/config"), 0))
+pub fn names(home: &SshHome) -> Vec<String> {
+    names_in(&read(home, &home.local("~/.ssh/config"), 0))
 }
 
 /// The file with every `Include` replaced by what it names, as OpenSSH reads it: an

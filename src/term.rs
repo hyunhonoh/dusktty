@@ -959,16 +959,10 @@ impl TermView {
         !matches!(self.mode, Mode::Closed { .. })
     }
 
-    /// Whether the screen of a ConPTY pane, whose programs can't be seen from here,
-    /// shows a program rather than the shell's prompt: a full screen one, or a shell
-    /// on another machine (OSC 7).
+    /// Whether the screen of a ConPTY pane, where a program in WSL can't be seen from
+    /// here, shows a full screen program rather than the shell's prompt.
     pub fn program_in_front(&self) -> bool {
-        if !self.conpty {
-            return false;
-        }
-        let reported = self.term.pwd().ok().and_then(|p| std::str::from_utf8(p).ok());
-        let host = reported.and_then(|p| p.strip_prefix("file://")).and_then(|rest| rest.split('/').next());
-        host.is_some_and(|host| !is_this_host(host)) || self.term.is_mouse_tracking().unwrap_or(false) || self.term.active_screen().ok() == Some(Screen::Alternate)
+        self.conpty && (self.term.is_mouse_tracking().unwrap_or(false) || self.term.active_screen().ok() == Some(Screen::Alternate))
     }
 
     pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {

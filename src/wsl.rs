@@ -22,6 +22,16 @@ pub enum SshConfig {
 }
 
 impl SshConfig {
+    /// As the setting writes it.
+    pub fn name(&self) -> String {
+        match self {
+            SshConfig::Auto => "auto".into(),
+            SshConfig::Here => "windows".into(),
+            SshConfig::Wsl(None) => "wsl".into(),
+            SshConfig::Wsl(Some(name)) => format!("wsl:{name}"),
+        }
+    }
+
     pub fn parse(value: &str) -> Option<SshConfig> {
         match value {
             "auto" => Some(SshConfig::Auto),
@@ -153,11 +163,10 @@ fn linux_to_windows(root: &str, path: &str) -> PathBuf {
 /// How long a WSL distribution that couldn't be read is left before trying again.
 const RETRY: Duration = Duration::from_secs(30);
 
-/// The `ssh-config` setting, what `auto` follows now, and what came of finding each
-/// distribution's home: the home, or why not and when.
+/// The `ssh-config` setting, and what came of finding each distribution's home: the
+/// home, or why not and when.
 struct Choice {
     setting: SshConfig,
-    following: SshConfig,
     found: Vec<(SshConfig, Found)>,
 }
 
@@ -165,21 +174,22 @@ struct Choice {
 type Found = Result<SshHome, (String, Instant)>;
 
 impl Choice {
-    /// Here or a distribution: the one meant now.
-    fn meant(&self) -> SshConfig {
-        match self.setting {
-            SshConfig::Auto => self.following.clone(),
-            _ => self.setting.clone(),
+    /// Here or a distribution: the one meant for a connection from `from` (where
+    /// `auto` follows the pane it is opened from).
+    fn meant(&self, from: &SshConfig) -> SshConfig {
+        match (&self.setting, from) {
+            (SshConfig::Auto, SshConfig::Auto) => SshConfig::Here,
+            (SshConfig::Auto, from) => from.clone(),
+            (setting, _) => setting.clone(),
         }
     }
 
-    fn found(&self) -> Option<&Found> {
-        let meant = self.meant();
-        self.found.iter().find(|(of, _)| *of == meant).map(|(_, found)| found)
+    fn found(&self, meant: &SshConfig) -> Option<&Found> {
+        self.found.iter().find(|(of, _)| of == meant).map(|(_, found)| found)
     }
 }
 
-static CHOICE: Mutex<Choice> = Mutex::new(Choice { setting: SshConfig::Auto, following: SshConfig::Here, found: Vec::new() });
+static CHOICE: Mutex<Choice> = Mutex::new(Choice { setting: SshConfig::Auto, found: Vec::new() });
 
 /// Held while a distribution is being read, so it is read once; `CHOICE` stays free
 /// for the UI thread meanwhile.
@@ -194,40 +204,37 @@ pub fn use_for_ssh(setting: &SshConfig) {
     }
 }
 
-/// With `auto`, where the connection about to be opened is from: a WSL shell's
-/// distribution (`Wsl`), or this machine (`Here`).
-pub fn follow(context: SshConfig) {
-    CHOICE.lock().unwrap_or_else(|e| e.into_inner()).following = context;
-}
-
 /// Whether `ssh_home` would answer at once: no WSL distribution to read first.
-pub fn ssh_home_ready() -> bool {
+pub fn ssh_home_ready(from: &SshConfig) -> bool {
     let choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-    choice.meant() == SshConfig::Here || choice.found().is_some()
+    let meant = choice.meant(from);
+    meant == SshConfig::Here || choice.found(&meant).is_some()
 }
 
 /// Why the WSL distribution's `~/.ssh` couldn't be read, when it is meant to be.
-pub fn ssh_home_problem() -> Option<String> {
+pub fn ssh_home_problem(from: &SshConfig) -> Option<String> {
     let choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-    match choice.found() {
+    match choice.found(&choice.meant(from)) {
         Some(Err((why, _))) => Some(why.clone()),
         _ => None,
     }
 }
 
-/// Where SSH reads `~/.ssh` from. A WSL distribution that can't be read gives this
-/// machine's own for a while, which nothing should connect with: `ssh_home_problem`
-/// says why. Reading one that isn't running starts it, which can take a few seconds:
-/// not for the UI thread.
-pub fn ssh_home() -> SshHome {
+/// Where SSH reads `~/.ssh` from for a connection from `from`: a WSL shell's
+/// distribution (`Wsl`), or this machine (`Here`). A WSL distribution that can't be
+/// read gives this machine's own for a while, which nothing should connect with:
+/// `ssh_home_problem` says why. Reading one that isn't running starts it, which can
+/// take a few seconds: not for the UI thread.
+pub fn ssh_home(from: &SshConfig) -> SshHome {
     // What is known, without waiting on a read in progress elsewhere.
     let known = || -> Result<SshHome, SshConfig> {
         let choice = CHOICE.lock().unwrap_or_else(|e| e.into_inner());
-        match (choice.meant(), choice.found()) {
+        let meant = choice.meant(from);
+        match (&meant, choice.found(&meant)) {
             (SshConfig::Here, _) => Ok(SshHome::here()),
             (_, Some(Ok(home))) => Ok(home.clone()),
             (_, Some(Err((_, when)))) if when.elapsed() < RETRY => Ok(SshHome::here()),
-            (meant, _) => Err(meant),
+            _ => Err(meant),
         }
     };
     if let Ok(home) = known() {
@@ -398,6 +405,9 @@ mod tests {
     #[test]
     fn settings() {
         assert_eq!(SshConfig::parse("auto"), Some(SshConfig::Auto));
+        for setting in [SshConfig::Auto, SshConfig::Here, SshConfig::Wsl(None), SshConfig::Wsl(Some("Ubuntu 24".into()))] {
+            assert_eq!(SshConfig::parse(&setting.name()), Some(setting));
+        }
         assert_eq!(SshConfig::parse("windows"), Some(SshConfig::Here));
         assert_eq!(SshConfig::parse("wsl"), Some(SshConfig::Wsl(None)));
         assert_eq!(SshConfig::parse("wsl:Ubuntu-22.04"), Some(SshConfig::Wsl(Some("Ubuntu-22.04".into()))));

@@ -23,6 +23,9 @@ pub const STATE: u8 = 2;
 pub const EXIT: u8 = 3;
 pub const HELLO: u8 = 4;
 
+/// HELLO's payload: who it is, and the protocol's version.
+pub const HELLO_PAYLOAD: &[u8] = b"dusktty-wsl\x01";
+
 /// What the relay last said about its terminal.
 #[derive(Default)]
 pub struct State {
@@ -74,13 +77,59 @@ pub fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The first whole frame in `buf`, taken out of it.
-pub fn take_frame(buf: &mut Vec<u8>) -> Option<(u8, Vec<u8>)> {
-    let len = u32::from_le_bytes(buf.get(1..5)?.try_into().ok()?) as usize;
-    let payload = buf.get(5..5 + len)?.to_vec();
-    let kind = buf[0];
-    buf.drain(..5 + len);
-    Some((kind, payload))
+/// What the relay said, as it comes: what WSL prints before HELLO is skipped, and
+/// the output in one read goes on as one piece.
+#[derive(Default)]
+pub struct Reader {
+    buf: Vec<u8>,
+    greeted: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Said {
+    Hello,
+    Output(Vec<u8>),
+    State(Vec<u8>),
+    Exit(i32),
+}
+
+impl Reader {
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Said> {
+        self.buf.extend_from_slice(bytes);
+        let mut said = Vec::new();
+        if !self.greeted {
+            let hello = frame(HELLO, HELLO_PAYLOAD);
+            match self.buf.windows(hello.len()).position(|w| w == hello) {
+                Some(at) => {
+                    self.buf.drain(..at + hello.len());
+                    self.greeted = true;
+                    said.push(Said::Hello);
+                }
+                None => {
+                    // Only what could still be the start of HELLO is kept.
+                    let keep = self.buf.len().min(hello.len() - 1);
+                    self.buf.drain(..self.buf.len() - keep);
+                    return said;
+                }
+            }
+        }
+        let mut at = 0;
+        while let Some(len) = self.buf.get(at + 1..at + 5).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) {
+            let Some(payload) = self.buf.get(at + 5..at + 5 + len) else { break };
+            match self.buf[at] {
+                OUTPUT => match said.last_mut() {
+                    Some(Said::Output(output)) => output.extend_from_slice(payload),
+                    _ => said.push(Said::Output(payload.to_vec())),
+                },
+                STATE => said.push(Said::State(payload.to_vec())),
+                EXIT => said.push(Said::Exit(payload.try_into().map(i32::from_le_bytes).unwrap_or(0))),
+                _ => {}
+            }
+            at += 5 + len;
+        }
+        self.buf.drain(..at);
+        said
+    }
 }
 
 pub fn size_frame(size: crate::backend::Size) -> Vec<u8> {
@@ -104,6 +153,7 @@ mod windows {
     use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::{mpsc as std_mpsc, Arc};
     use std::thread;
+    use std::time::{Duration, Instant};
 
     use tokio::sync::mpsc;
 
@@ -114,10 +164,23 @@ mod windows {
     /// No console window for wsl.exe: it talks over pipes.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+    /// How long WSL gets to start the relay: a cold start takes seconds; one waiting
+    /// on something (a new distribution asking for a user name) never answers.
+    const HELLO_WAIT: Duration = Duration::from_secs(30);
+
+    /// A shell that fails sooner than this keeps its pane, to show what went wrong.
+    const BRIEF: Duration = Duration::from_secs(5);
+
     /// Run inside WSL: the relay for this machine's kind of processor, copied out of
-    /// Windows' folders if WSL can't run it from there.
-    const START: &str = r#"h="$(wslpath -u "$0")-$(uname -m)" || exit 127
-[ -x "$h" ] || { c="${XDG_CACHE_HOME:-$HOME/.cache}/dusktty-wsl"; mkdir -p "${c%/*}" && cp "$h" "$c" && chmod +x "$c" && h="$c"; }
+    /// Windows' folders if WSL can't run it from there (a copy per version, put in
+    /// place whole so panes opening together don't trip over it). `$6` is the version.
+    const START: &str = r#"h="$(wslpath -u "$0")" || exit 127
+h="$h-$(uname -m)"
+if [ ! -x "$h" ]; then
+  c="${XDG_CACHE_HOME:-$HOME/.cache}/dusktty/wsl-$6-$(uname -m)"
+  [ -x "$c" ] || { mkdir -p "${c%/*}" && cp "$h" "$c.$$" && chmod 700 "$c.$$" && mv -f "$c.$$" "$c"; } || exit 127
+  h="$c"
+fi
 exec "$h" "$@""#;
 
     /// The relays this build carries, by what `uname -m` says in WSL.
@@ -150,13 +213,26 @@ exec "$h" "$@""#;
         UNPACKED
             .get_or_init(|| {
                 let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-                let dir = local.join("dusktty").join("wsl-relay").join(env!("CARGO_PKG_VERSION"));
+                let all = local.join("dusktty").join("wsl-relay");
+                let dir = all.join(env!("CARGO_PKG_VERSION"));
                 std::fs::create_dir_all(&dir).ok()?;
+                // Earlier versions' relays; one still running is left for next time.
+                for old in std::fs::read_dir(&all).into_iter().flatten().flatten() {
+                    if old.path() != dir {
+                        let _ = std::fs::remove_dir_all(old.path());
+                    }
+                }
                 for (arch, bytes) in RELAYS {
                     let path = dir.join(format!("dusktty-wsl-{arch}"));
-                    if std::fs::read(&path).ok().as_deref() != Some(*bytes) {
-                        let part = path.with_extension("part");
-                        std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &path)).ok()?;
+                    let written = || std::fs::read(&path).ok().as_deref() == Some(*bytes);
+                    if !written() {
+                        // Put in place whole; another dusktty may be doing the same.
+                        let part = path.with_extension(format!("part{}", std::process::id()));
+                        let put = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &path));
+                        let _ = std::fs::remove_file(&part);
+                        if put.is_err() && !written() {
+                            return None;
+                        }
                     }
                 }
                 Some(dir.join("dusktty-wsl"))
@@ -213,7 +289,24 @@ exec "$h" "$@""#;
             .name("wsl-reader".into())
             .spawn(move || read(stdout, &state, &output, hello))
             .expect("relay thread");
-        if greeted.recv() != Ok(true) {
+        let asked = Instant::now();
+        let started = loop {
+            match greeted.recv_timeout(Duration::from_millis(200)) {
+                Ok(started) => break started,
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => break false,
+                // The pane closed while WSL was starting.
+                Err(_) if cmds.is_closed() => {
+                    let _ = child.kill();
+                    return Ok(());
+                }
+                Err(_) if asked.elapsed() >= HELLO_WAIT => {
+                    crate::log::log!("WSL relay: no answer in {} s", HELLO_WAIT.as_secs());
+                    break false;
+                }
+                Err(_) => {}
+            }
+        };
+        if !started {
             let _ = child.kill();
             let _ = child.wait();
             let why = complaint.join().unwrap_or_default();
@@ -230,11 +323,13 @@ exec "$h" "$@""#;
             .name("wsl-wait".into())
             .spawn(move || {
                 let _ = child.wait();
-                let exited = reader.join().unwrap_or(false);
+                let status = reader.join().unwrap_or(None);
                 let why = complaint.join().unwrap_or_default();
-                let event = match exited {
-                    true => Event::Exited,
-                    false => Event::Closed(t!("pty.unknown_state", error = why.trim())),
+                let event = match status {
+                    // A shell that couldn't start (or ended at once) keeps its pane.
+                    Some(code) if code != 0 && asked.elapsed() < BRIEF => Event::Closed(t!("pty.ended_code", code = code)),
+                    Some(_) => Event::Exited,
+                    None => Event::Closed(t!("pty.unknown_state", error = why.trim())),
                 };
                 let _ = events.blocking_send(event);
             })
@@ -253,34 +348,33 @@ exec "$h" "$@""#;
         Ok(())
     }
 
-    /// Hands the relay's frames on until it ends; whether it said the shell exited.
-    fn read(mut stdout: impl Read, state: &State, events: &mpsc::Sender<Event>, hello: std_mpsc::Sender<bool>) -> bool {
+    /// Hands what the relay says on until it ends; the shell's status, if it said.
+    fn read(mut stdout: impl Read, state: &State, events: &mpsc::Sender<Event>, hello: std_mpsc::Sender<bool>) -> Option<i32> {
         let mut hello = Some(hello);
         let mut buf = vec![0; 64 * 1024];
-        let mut frames = Vec::new();
-        let mut exited = false;
+        let mut reader = Reader::default();
+        let mut status = None;
         'reading: loop {
             let n = match stdout.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            frames.extend_from_slice(&buf[..n]);
-            while let Some((kind, payload)) = take_frame(&mut frames) {
-                let event = match kind {
-                    HELLO => {
+            for said in reader.feed(&buf[..n]) {
+                let event = match said {
+                    Said::Hello => {
                         if let Some(hello) = hello.take() {
                             let _ = hello.send(true);
                         }
                         continue;
                     }
-                    OUTPUT => Event::Output(payload),
+                    Said::Output(output) => Event::Output(output),
                     // Before the output that follows: it may be the shell's prompt.
-                    STATE if state.update(&payload) => Event::ProgramEnded,
-                    EXIT => {
-                        exited = true;
+                    Said::State(payload) if state.update(&payload) => Event::ProgramEnded,
+                    Said::State(_) => continue,
+                    Said::Exit(code) => {
+                        status = Some(code);
                         continue;
                     }
-                    _ => continue,
                 };
                 if events.blocking_send(event).is_err() {
                     break 'reading;
@@ -290,7 +384,7 @@ exec "$h" "$@""#;
         if let Some(hello) = hello {
             let _ = hello.send(false);
         }
-        exited
+        status
     }
 }
 
@@ -300,19 +394,29 @@ mod tests {
 
     #[test]
     fn frames_and_states() {
-        let mut buf = frame(OUTPUT, b"hi");
+        let mut reader = Reader::default();
+        // What WSL prints before the relay starts is skipped.
+        let mut buf = b"\x04\x00\x00wsl: hello".to_vec();
+        buf.extend(frame(HELLO, HELLO_PAYLOAD));
+        buf.extend(frame(OUTPUT, b"h"));
+        buf.extend(frame(OUTPUT, b"i"));
         buf.extend(frame(STATE, b"\x01\x00/home/me\x00ssh\x00host\x00"));
+        buf.extend(frame(OUTPUT, b"!"));
         buf.extend_from_slice(&[EXIT, 4, 0]);
-        assert_eq!(take_frame(&mut buf), Some((OUTPUT, b"hi".to_vec())));
-        let (kind, payload) = take_frame(&mut buf).unwrap();
-        assert_eq!(kind, STATE);
+        let said = reader.feed(&buf[..7]);
+        assert!(said.is_empty());
+        let said = reader.feed(&buf[7..]);
+        assert_eq!(said[..2], [Said::Hello, Said::Output(b"hi".to_vec())]);
+        let Said::State(payload) = &said[2] else { panic!("{said:?}") };
+        assert_eq!(said[3], Said::Output(b"!".to_vec()));
+        // Half a frame waits for the rest.
+        assert_eq!(said.len(), 4);
+        assert_eq!(reader.feed(&[0, 0, 7, 0, 0, 0]), [Said::Exit(7)]);
         let state = State::default();
-        assert!(!state.update(&payload));
+        assert!(!state.update(payload));
         assert!(state.running());
         assert_eq!(state.cwd().as_deref(), Some("/home/me"));
         assert_eq!(state.command(), ["ssh", "host"]);
-        // Half a frame waits for the rest.
-        assert_eq!(take_frame(&mut buf), None);
         assert!(state.update(b"\x00\x00/home/me\x00"));
         assert!(!state.running() && state.command().is_empty());
     }

@@ -341,22 +341,24 @@ struct Hop {
     /// As named (`node1`), for messages.
     label: String,
     host: hosts::Host,
+    /// Whose `~/.ssh` it reads.
+    home: crate::wsl::SshHome,
     port: u16,
     user: String,
     password: Option<String>,
 }
 
 impl Hop {
-    fn new(spec: &Spec) -> Result<Hop, String> {
-        let host = hosts::resolve(&spec.host);
+    fn new(spec: &Spec, home: &crate::wsl::SshHome) -> Result<Hop, String> {
+        let host = hosts::resolve(home, &spec.host);
         let port = spec.port.or(host.port).unwrap_or(22);
         let user = spec
             .user
             .clone()
             .or_else(|| host.user.clone())
-            .or_else(|| crate::wsl::ssh_home().user)
+            .or_else(|| home.user.clone())
             .ok_or(t!("ssh.no_user"))?;
-        Ok(Hop { label: spec.destination(), host, port, user, password: spec.password.clone() })
+        Ok(Hop { label: spec.destination(), host, home: home.clone(), port, user, password: spec.password.clone() })
     }
 }
 
@@ -391,18 +393,22 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 async fn connect(spec: Spec, events: &Events, dead: Arc<Notify>) -> Result<Session, String> {
     // A WSL distribution's `~/.ssh` is read first off the runtime's few threads: it may
     // take starting WSL, and the other connections' traffic would wait for it.
-    let _ = tokio::task::spawn_blocking(crate::wsl::ssh_home).await;
-    let target = Hop::new(&spec)?;
+    let from = spec.home.clone().unwrap_or_default();
+    let home = {
+        let from = from.clone();
+        tokio::task::spawn_blocking(move || crate::wsl::ssh_home(&from)).await.map_err(|e| e.to_string())?
+    };
     // Not Windows' own config and keys instead, with other host key rules.
-    if let Some(why) = crate::wsl::ssh_home_problem() {
+    if let Some(why) = crate::wsl::ssh_home_problem(&from) {
         return Err(t!("ssh.wsl_unreadable", why = why));
     }
+    let target = Hop::new(&spec, &home)?;
     let mut hops = Vec::new();
     if let Some(list) = &target.host.proxy_jump {
         for item in list.split(',') {
             let jump = Spec::parse(item).ok_or_else(|| t!("ssh.bad_jump", item = item))?;
             // A jump host's own ProxyJump isn't followed.
-            hops.push(Hop { password: None, ..Hop::new(&jump)? });
+            hops.push(Hop { password: None, ..Hop::new(&jump, &home)? });
         }
         let names: Vec<&str> = hops.iter().map(|h| h.label.as_str()).collect();
         notice(events, t!("ssh.via", jumps = names.join(" → "), target = target.label)).await;
@@ -448,7 +454,7 @@ async fn connect(spec: Spec, events: &Events, dead: Arc<Notify>) -> Result<Sessi
                 handshake(config.clone(), channel.into_stream(), hop, events, &dead).await?
             }
         };
-        authenticate(&mut handle, &hop.user, &hop.host, hop.password.clone(), events).await.map_err(|e| {
+        authenticate(&mut handle, &hop.user, &hop.host, &hop.home, hop.password.clone(), events).await.map_err(|e| {
             if through.is_empty() && hops.len() == 1 { e } else { format!("{}: {e}", hop.label) }
         })?;
         through.push(handle);
@@ -681,6 +687,7 @@ async fn authenticate(
     handle: &mut client::Handle<Client>,
     user: &str,
     host: &hosts::Host,
+    home: &crate::wsl::SshHome,
     password: Option<String>,
     events: &Events,
 ) -> Result<(), String> {
@@ -705,7 +712,7 @@ async fn authenticate(
 
     if allowed.contains(&MethodKind::PublicKey) {
         let mut tried: Vec<PublicKey> = Vec::new();
-        let files = key_files(host);
+        let files = key_files(host, home);
         // `IdentitiesOnly`: the agent may sign, but only for the keys named.
         let wanted: Vec<PublicKey> = files.iter().filter_map(|f| public_key(f)).collect();
         #[cfg(unix)]
@@ -836,9 +843,8 @@ fn take(result: AuthResult, allowed: &mut Vec<MethodKind>, partial: &mut bool) -
 }
 
 /// `IdentityFile`s that exist, else OpenSSH's default key files.
-fn key_files(host: &hosts::Host) -> Vec<std::path::PathBuf> {
+fn key_files(host: &hosts::Host, home: &crate::wsl::SshHome) -> Vec<std::path::PathBuf> {
     let files = if host.identity_files.is_empty() {
-        let home = crate::wsl::ssh_home();
         ["id_ed25519", "id_ecdsa", "id_rsa"].iter().map(|n| home.local(&format!("~/.ssh/{n}"))).collect()
     } else {
         host.identity_files.clone()

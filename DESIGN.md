@@ -91,7 +91,7 @@ Event: Output(bytes) | Notice(text) | Prompt(text, echo, reply) | Exited | Close
 
 ## 5. 로컬 셸 (`pty.rs`)
 
-- **시작**: `$SHELL`을 로그인 셸로(`-l`) 띄운다. 작업 폴더는 홈, 또는 새 분할이면 이웃 칸의 현재 폴더(Windows는 늘 홈: cmd는 폴더를 알리지 않는다. WSL 셸 칸은 OSC 7로 알린 폴더를 `wsl.exe --cd`로 넘긴다, 10-4).
+- **시작**: `$SHELL`을 로그인 셸로(`-l`) 띄운다. 작업 폴더는 홈, 또는 새 분할이면 이웃 칸의 현재 폴더(Windows는 늘 홈: cmd는 폴더를 알리지 않는다. WSL 셸 칸은 중계가 알린 폴더(ConPTY로 열렸으면 OSC 7)를 `wsl.exe --cd`로 넘긴다, 10-4).
 - **환경 변수**: `TERM=xterm-256color`(설정 `term`으로 바꿀 수 있음), `COLORTERM=truecolor`,
   `TERM_PROGRAM=dusktty`, `TERM_PROGRAM_VERSION`. `xterm-ghostty`는 쓰지 않는다. Ghostty와 똑같이
   동작한다고 보장할 수 없어서다.
@@ -352,8 +352,8 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
 
 - 쓰는 흐름: dusktty → WSL → `ssh`. `portable-pty`가 ConPTY를 처리한다. 빌드는 GitHub Actions(`windows.yml`, 손으로 실행).
 - ConPTY는 받은 키를 Windows 키 입력으로 바꾸고 못 읽는 건 버린다. 그래서 로컬 칸은 프로그램이 kitty 키보드나 modifyOtherKeys를 켜도 평범한 xterm 키를 보낸다(WSL→ssh→herdr→Claude Code에서 Backspace·Enter가 사라지던 것). 내장 SSH 칸은 ConPTY를 거치지 않아 그대로.
-- ConPTY 뒤의 프로그램은 pty로는 볼 수 없다(맥은 pty 앞 프로세스 그룹으로 본다). cmd·PowerShell 칸은 셸의 자식 프로세스(`ssh.exe`)를 앞 프로그램으로 본다: 출력을 읽을 때 300ms마다 찾고, 찾으면 그 핸들이 끝났는지만 본다. 끝나면 남은 모드를 끄고(ssh가 끊긴 뒤 마우스 움직임이 프롬프트에 찍히던 것), 닫기 전에도 묻는다. 대체 화면·마우스 보고·다른 호스트의 OSC 7이 켜진 화면도 닫기 전에 묻는다.
-- WSL 칸은 ConPTY를 거치지 않는다(`relay.rs`, `wsl-relay/`): `dusktty-wsl`이 WSL 안에서 pty를 열어 로그인 셸을 띄우고 wsl.exe의 표준 입출력으로 틀(종류 1바이트·길이 4바이트)을 주고받는다. 키·마우스는 그대로 가고, 앞 프로그램(`tcgetpgrp`)·비밀번호 입력(termios)·셸 폴더(`/proc/pid/cwd`)를 알려 맥과 같이 남은 모드 끄기·닫기 전 확인·다시 붙는 명령·분할 폴더가 된다. 정적 musl 빌드(x86_64·aarch64, `scripts/wsl-relay.sh`, `rust-lld`)를 exe에 넣고 처음 쓸 때 `%LOCALAPPDATA%\dusktty\wsl-relay\버전`에 꺼내 `wslpath`로 실행한다(DrvFs에서 실행이 안 되면 `~/.cache`로 복사). 못 띄우면 ConPTY로. TERM은 배포판에 terminfo가 없으면 xterm-256color.
+- ConPTY 뒤의 프로그램은 pty로는 볼 수 없다(맥은 pty 앞 프로세스 그룹으로 본다). cmd·PowerShell 칸은 셸의 자식 프로세스(`ssh.exe`, 셸보다 늦게 시작한 것만)를 앞 프로그램으로 본다: 출력을 읽을 때 1초마다 찾고, 찾으면 그 핸들이 끝났는지만 본다. 끝나면 남은 모드를 끄고(ssh가 끊긴 뒤 마우스 움직임이 프롬프트에 찍히던 것), 닫기 전에도 묻는다. 대체 화면·마우스 보고·다른 호스트의 OSC 7이 켜진 화면도 닫기 전에 묻는다.
+- WSL 칸은 ConPTY를 거치지 않는다(`relay.rs`, `wsl-relay/`): `dusktty-wsl`이 WSL 안에서 pty를 열어 로그인 셸을 띄우고 wsl.exe의 표준 입출력으로 틀(종류 1바이트·길이 4바이트)을 주고받는다. 키·마우스는 그대로 가고, 앞 프로그램(`tcgetpgrp`)·비밀번호 입력(termios)·셸 폴더(`/proc/pid/cwd`)를 알려 맥과 같이 남은 모드 끄기·닫기 전 확인·다시 붙는 명령·분할 폴더가 된다. 정적 musl 빌드(x86_64·aarch64, `scripts/wsl-relay.sh`, `rust-lld`)를 exe에 넣고 처음 쓸 때 `%LOCALAPPDATA%\dusktty\wsl-relay\버전`에 꺼내 `wslpath`로 실행한다(DrvFs에서 실행이 안 되면 `~/.cache`로 복사). HELLO(`dusktty-wsl`+버전) 앞에 WSL이 찍은 것은 버리고, 30초 안에 HELLO가 없거나 못 띄우면 칸에 한 줄 안내하고(이유는 로그) ConPTY로. 셸이 5초 안에 실패로 끝나면 칸을 남겨 이유를 보인다. 중계는 출력을 읽을 수 있는 만큼 모아 한 틀로, 한 번에 쓰고, 앞 프로그램은 출력마다 `tcgetpgrp` 하나로 보고 나머지 상태는 50ms마다 본다(조용하면 1초에 한 번 깨어남). 셸에는 SIGPIPE를 기본으로 돌려준다. TERM은 배포판에 terminfo가 없으면 xterm-256color.
 - ConPTY로 여는 WSL은 `WSLENV`에 적힌 환경 변수만 넘기므로 `COLORTERM`·`TERM_PROGRAM`을 붙인다(TERM은 WSL 것 그대로).
 - 셸은 cmd. 설정 `command = wsl.exe ~`면 모든 새 칸이 WSL이다. `-e` 명령은 cmd를 거치지 않고 바로 실행한다(비밀번호의 `&|^%` 보호).
 - 화면: 시스템 제목 표시줄을 쓰고, 탭 줄은 탭이 둘 이상일 때만. 메뉴 막대가 없어 로그 폴더는 팔레트 "로그 폴더 열기".
@@ -376,7 +376,7 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
   ConPTY로 열렸으면 OSC 7)로 열고 세션에도 그 폴더로 저장한다. 그 밖의 옵션(`-u root`, 명령)이 붙은 칸은 손대지 않는다.
   Docker Desktop 배포판은 뺀다.
 - `ssh-config = auto`(기본): 내장 SSH를 연 칸이 WSL이면 그 배포판, 아니면 이 PC의 `~/.ssh`. 접속마다 정해 `ssh::Spec`에 담아 두고,
-  그 접속에서 연 분할·다시 접속도 같은 것을 쓴다. `ssh-config = wsl`(또는 `wsl:배포판`, 설정 창의 "SSH 설정 폴더"): 내장 SSH가 배포판 안의 `~/.ssh`를 `\\wsl.localhost\배포판`
+  그 접속에서 연 분할·다시 접속도 같은 것을 쓴다. `ssh-config = wsl`(또는 `wsl:배포판`, 설정 창의 "내장 SSH가 읽을 ~/.ssh"): 내장 SSH가 배포판 안의 `~/.ssh`를 `\\wsl.localhost\배포판`
   (안 되면 `\\wsl$`)으로 읽고 known_hosts도 거기 쓴다. 리눅스 경로는 그 아래로, `/mnt/c/…`는 `C:\…`로 바꾼다. 기본 사용자·`%u`는
   WSL 사용자(`/etc/wsl.conf`의 `[user] default`, 없으면 레지스트리 `DefaultUid`를 `/etc/passwd`에서 찾음). 꺼져 있는 배포판은
   읽을 때 켜지므로(몇 초) 호스트 목록은 UI 스레드 밖에서("읽는 중" 안내), 접속은 tokio 작업 스레드 밖에서(`spawn_blocking`)

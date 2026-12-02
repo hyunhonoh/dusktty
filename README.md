@@ -46,7 +46,9 @@ scripts/bundle.sh                # target/release/dusktty.app → 응용 프로�
 기본 셸은 cmd이고, WSL은 팔레트(Ctrl+Shift+P)의 "새 탭: Ubuntu (WSL)"처럼 배포판마다 바로 열립니다(늘 WSL로 열려면
 설정에 `command = wsl.exe ~`). WSL 칸은 Windows의 가상 콘솔(ConPTY)을 거치지 않고 dusktty.exe에 든 작은 중계
 프로그램으로 WSL 안의 터미널에 바로 이어져, 키·마우스가 그대로 가고 분할한 칸은 같은 폴더에서 열립니다(처음 열 때
-`%LOCALAPPDATA%\dusktty`에 꺼내 둡니다). 내장 SSH(Ctrl+Shift+O)는 WSL 칸에서 열면 그 WSL 안의 `~/.ssh` 설정·키·known_hosts를,
+`%LOCALAPPDATA%\dusktty`에 꺼내 둡니다). 백신 등으로 중계를 못 띄우면 칸에 안내가 뜨고 예전처럼 Windows 콘솔로
+열리는데, 이때 분할한 칸이 폴더를 따라가게 하려면 WSL의 `~/.bashrc`에
+`PROMPT_COMMAND='printf "\e]7;file://%s%s\e\\" "$HOSTNAME" "$PWD"'`를 넣습니다. 내장 SSH(Ctrl+Shift+O)는 WSL 칸에서 열면 그 WSL 안의 `~/.ssh` 설정·키·known_hosts를,
 아니면 Windows의 것을 씁니다(설정 창 "내장 SSH가 읽을 ~/.ssh", `ssh-config = auto`·`windows`·`wsl`).
 WSL의 ssh-agent는 Windows에서 쓸 수 없어 암호 걸린 키는 접속할 때 묻습니다. 끝내기는 Ctrl+Shift+Q.
 
