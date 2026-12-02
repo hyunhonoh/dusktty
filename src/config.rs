@@ -209,6 +209,19 @@ const LEGACY_GHOSTTY_KEYS: &[&str] = &["background-blur-radius", "scrollback-lim
 const OWN_KEYS: &[&str] = &["font", "font_size", "scrollback", "shortcut-hint", "ghostty-config", "start-in-english", "ssh-config", "wsl-relay"];
 
 impl Config {
+    /// Where the first shell starts (`working-directory`: a path, `home`, or `inherit`,
+    /// where dusktty was started from); `None` for the home folder.
+    pub fn first_cwd(&self) -> Option<PathBuf> {
+        match self.working_directory.as_deref()? {
+            "home" => None,
+            "inherit" => std::env::current_dir().ok(),
+            path => Some(match after_tilde(path).zip(home()) {
+                Some((rest, home)) => home.join(rest),
+                None => path.into(),
+            }),
+        }
+    }
+
     /// Problems come back as messages to show; a bad line is skipped, so a typo never
     /// keeps the terminal from opening. `settings`: `--key=value` lines from the
     /// command line. `dark`: the Mac's appearance, for `theme = light:A,dark:B`.

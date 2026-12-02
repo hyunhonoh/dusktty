@@ -81,7 +81,7 @@ fn main() {
             Some(target) => Launch::Remote(cli::ssh_spec(target)),
             None => Launch::Local(pty::Spec {
                 command: cli.command.clone().or_else(|| config.command.clone()),
-                cwd: first_cwd(&config),
+                cwd: config.first_cwd(),
                 ..Default::default()
             }),
         };
@@ -217,16 +217,4 @@ fn set_dock_icon() {}
 
 pub fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
-}
-
-/// `working-directory`: a path, `home`, or `inherit` (where dusktty was started from).
-fn first_cwd(config: &config::Config) -> Option<std::path::PathBuf> {
-    match config.working_directory.as_deref()? {
-        "home" => None,
-        "inherit" => std::env::current_dir().ok(),
-        path => Some(match config::after_tilde(path).zip(config::home()) {
-            Some((rest, home)) => home.join(rest),
-            None => path.into(),
-        }),
-    }
 }

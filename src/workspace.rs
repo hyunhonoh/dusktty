@@ -805,9 +805,15 @@ impl Workspace {
                 window.focus(&view.focus_handle(cx));
             }
             Action::NewWindow => {
-                // A shell on this machine, wherever the focused pane is: a new tab or
-                // split is for more of the same, a new window for something else.
-                let spec = Launch::Local(pty::Spec { command: self.config.command.clone(), ..Default::default() });
+                // A shell on this machine even from a remote pane: a new tab or split is
+                // for more of the same, a new window for something else. From a local
+                // pane it keeps the folder (and the WSL distribution), as Ghostty does.
+                let spec = match self.new_pane_spec(cx) {
+                    Launch::Remote(_) => {
+                        Launch::Local(pty::Spec { command: self.config.command.clone(), cwd: self.config.first_cwd(), ..Default::default() })
+                    }
+                    local => local,
+                };
                 let (config, near) = (self.config.clone(), window.bounds());
                 cx.defer(move |cx| open_window(cx, config, Vec::new(), Start::Pane(spec), Some(near)));
             }
