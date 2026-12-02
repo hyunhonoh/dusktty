@@ -351,6 +351,8 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
 
 - 쓰는 흐름: dusktty → WSL → `ssh`. `portable-pty`가 ConPTY를 처리한다. 빌드는 GitHub Actions(`windows.yml`, 손으로 실행).
 - ConPTY는 받은 키를 Windows 키 입력으로 바꾸고 못 읽는 건 버린다. 그래서 로컬 칸은 프로그램이 kitty 키보드나 modifyOtherKeys를 켜도 평범한 xterm 키를 보낸다(WSL→ssh→herdr→Claude Code에서 Backspace·Enter가 사라지던 것). 내장 SSH 칸은 ConPTY를 거치지 않아 그대로.
+- ConPTY 뒤의 프로그램은 dusktty가 볼 수 없다(맥은 pty 앞 프로세스 그룹으로 본다). 그래서 화면으로 짐작한다: 마우스 보고나 대체 화면이 켜진 채 이 PC의 셸이 OSC 7을 보내면(WSL `PROMPT_COMMAND`) 남은 모드를 끈다(ssh가 끊긴 뒤 마우스 움직임이 프롬프트에 찍히던 것). 닫기 전 확인도 대체 화면·마우스 보고·다른 호스트의 OSC 7이면 묻는다.
+- WSL은 `WSLENV`에 적힌 환경 변수만 넘기므로 `COLORTERM`·`TERM_PROGRAM`을 붙인다(TERM은 WSL 것 그대로).
 - 셸은 cmd. 설정 `command = wsl.exe ~`면 모든 새 칸이 WSL이다. `-e` 명령은 cmd를 거치지 않고 바로 실행한다(비밀번호의 `&|^%` 보호).
 - 화면: 시스템 제목 표시줄을 쓰고, 탭 줄은 탭이 둘 이상일 때만. 메뉴 막대가 없어 로그 폴더는 팔레트 "로그 폴더 열기".
   알림 센터·보안 입력 설정은 숨긴다.

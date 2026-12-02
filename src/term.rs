@@ -211,8 +211,8 @@ pub struct TermView {
     scroll_remainder: f32,
     /// Whether the program was last told typing goes here (focus reports, mode 1004).
     focus_reported: bool,
-    /// Keys go through Windows' pseudo console, which reads only plain xterm keys.
-    legacy_keys: bool,
+    /// The shell runs in Windows' pseudo console (`set_conpty`).
+    conpty: bool,
     load: Load,
     _subscriptions: Vec<Subscription>,
 }
@@ -372,7 +372,7 @@ impl TermView {
             selecting: None,
             scroll_remainder: 0.0,
             focus_reported: false,
-            legacy_keys: false,
+            conpty: false,
             load: Load::default(),
             _subscriptions: subscriptions,
         };
@@ -765,6 +765,17 @@ impl TermView {
     /// Shell output into the terminal, then whatever the terminal wants sent back.
     fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         FIRST_OUTPUT.call_once(|| crate::log::log!("first output from a shell"));
+        // On the Mac the pty says when a program gives the terminal back to the shell
+        // (`Event::ProgramEnded`); behind ConPTY nothing does, and when ssh to a full
+        // screen program drops, moving the mouse types reports at the WSL prompt. The
+        // shell saying where it is (OSC 7, from this machine) is that prompt.
+        let left_on = || {
+            self.term.is_mouse_tracking().unwrap_or(false) || self.term.active_screen().ok() == Some(Screen::Alternate)
+        };
+        if self.conpty && left_on() && local_prompt(bytes) {
+            crate::log::log!("a prompt with mouse reports or the alternate screen on: turned off");
+            self.leftovers_off();
+        }
         self.term.vt_write(bytes);
         self.flush_replies();
         if let Some(text) = self.clipboard.borrow_mut().take() {
@@ -950,6 +961,15 @@ impl TermView {
         !matches!(self.mode, Mode::Closed { .. })
     }
 
+    /// Whether the screen shows a program rather than the shell's prompt: a full
+    /// screen one, or a shell on another machine (OSC 7). For a ConPTY pane, whose
+    /// programs can't be seen from here.
+    pub fn program_in_front(&self) -> bool {
+        let reported = self.term.pwd().ok().and_then(|p| std::str::from_utf8(p).ok());
+        let host = reported.and_then(|p| p.strip_prefix("file://")).and_then(|rest| rest.split('/').next());
+        host.is_some_and(|host| !is_this_host(host)) || self.term.is_mouse_tracking().unwrap_or(false) || self.term.active_screen().ok() == Some(Screen::Alternate)
+    }
+
     pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
         self.font_size = px(size);
         cx.notify();
@@ -965,7 +985,7 @@ impl TermView {
     /// Keys that don't produce text by themselves (Enter, arrows, Ctrl-C, ...),
     /// encoded the way the running program expects. Plain text goes through the IME.
     fn encode_key(&mut self, ks: &gpui::Keystroke) -> Option<Vec<u8>> {
-        key_bytes(&self.term, &mut self.key_encoder, &mut self.key_event, ks, self.legacy_keys)
+        key_bytes(&self.term, &mut self.key_encoder, &mut self.key_event, ks, self.conpty)
     }
 
     /// The pane's shell runs in Windows' pseudo console (ConPTY), a WSL shell and
@@ -973,8 +993,9 @@ impl TermView {
     /// presses and drops those it can't read, so they go to it as plain xterm keys
     /// even when a program asks for the kitty keyboard protocol or modifyOtherKeys
     /// (Claude Code in herdr over ssh from WSL: Backspace and Enter did nothing).
-    pub fn use_legacy_keys(&mut self) {
-        self.legacy_keys = true;
+    /// And programs can't be seen to end there (see `feed`).
+    pub fn set_conpty(&mut self) {
+        self.conpty = true;
     }
 
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1669,6 +1690,21 @@ fn link_key(m: &gpui::Modifiers) -> bool {
 
 /// OSC 7 names the host the folder is on; a folder on another machine (a shell over
 /// ssh) is no place to start a local shell.
+/// Whether `bytes` hold a shell on this machine saying which folder it is in (OSC 7),
+/// as a shell set up for it does at each prompt.
+fn local_prompt(bytes: &[u8]) -> bool {
+    const OSC7: &[u8] = b"\x1b]7;file://";
+    let mut rest = bytes;
+    while let Some(at) = rest.windows(OSC7.len()).position(|w| w == OSC7) {
+        rest = &rest[at + OSC7.len()..];
+        let end = rest.iter().position(|&b| matches!(b, b'/' | 0x07 | 0x1b)).unwrap_or(rest.len());
+        if rest.get(end) == Some(&b'/') && std::str::from_utf8(&rest[..end]).is_ok_and(is_this_host) {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_this_host(host: &str) -> bool {
     if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
         return true;
@@ -2271,6 +2307,15 @@ mod tests {
         // Plain text is left to the IME path.
         assert_eq!(k("a", false, false, false), None);
         assert_eq!(k("space", false, false, false), None);
+    }
+
+    #[test]
+    fn prompts_of_this_machine() {
+        assert!(local_prompt(b"x\x1b]7;file://localhost/home/me\x1b\\$ "));
+        assert!(local_prompt(b"\x1b]7;file:///home/me\x07"));
+        assert!(!local_prompt(b"\x1b]7;file://elsewhere.example/home/me\x07"));
+        assert!(!local_prompt(b"\x1b]7;file://elsewhere.example/a\x07\x1b]7;file://"));
+        assert!(!local_prompt(b"plain output"));
     }
 
     #[test]

@@ -378,6 +378,17 @@ fn command(spec: &Spec, term: &str) -> CommandBuilder {
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "dusktty");
     cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    // WSL passes on only what WSLENV names: without it, programs there don't see the
+    // full colors. TERM stays WSL's own, as its systems may not know ours.
+    #[cfg(windows)]
+    {
+        let ours = "COLORTERM/u:TERM_PROGRAM/u:TERM_PROGRAM_VERSION/u";
+        let wslenv = match cmd.get_env("WSLENV").and_then(|v| v.to_str()).filter(|v| !v.is_empty()) {
+            Some(theirs) => format!("{theirs}:{ours}"),
+            None => ours.to_string(),
+        };
+        cmd.env("WSLENV", wslenv);
+    }
     // Opened from the Finder there is no locale, and Korean would come out broken.
     if ["LANG", "LC_ALL", "LC_CTYPE"].iter().all(|k| cmd.get_env(k).is_none()) {
         cmd.env("LANG", "en_US.UTF-8");

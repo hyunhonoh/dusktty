@@ -719,7 +719,7 @@ impl Workspace {
         };
         let view = self.add_pane(c.events, c.cmds, window, cx);
         if local && cfg!(windows) {
-            view.update(cx, |view, _| view.use_legacy_keys());
+            view.update(cx, |view, _| view.set_conpty());
         }
         self.backends.insert(view.entity_id(), backend);
         view
@@ -1383,6 +1383,8 @@ impl Workspace {
             ConfirmClose::Several => match backend {
                 Some(Backend::Remote { .. }) => Some(t!("close.remote")),
                 Some(Backend::Local(shell, _)) if shell.busy() => Some(t!("close.busy")),
+                // Windows can't say what runs in a pane (ssh in WSL); the screen can.
+                Some(Backend::Local(..)) if cfg!(windows) && view.read(cx).program_in_front() => Some(t!("close.busy")),
                 _ => None,
             },
         }
