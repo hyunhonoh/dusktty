@@ -343,7 +343,11 @@ impl Render for SettingsView {
                                 c.segment(SharedString::from(format!("ssh-config-{value}")), label, on)
                                     .when(!on, |d| d.on_click(cx.listener(move |this, _, _, cx| this.set("ssh-config", value.into(), cx))))
                             }));
-                            div().child(line()).child(c.row(t!("settings.ssh_config"), choice))
+                            div()
+                                .child(line())
+                                .child(c.row(t!("settings.wsl_relay"), flag("wsl-relay", config.wsl_relay, cx)))
+                                .child(line())
+                                .child(c.row(t!("settings.ssh_config"), choice))
                         })
                     })
                     // Only the Mac has these: Notification Center, and secure input.

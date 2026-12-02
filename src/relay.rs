@@ -15,6 +15,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+/// `wsl-relay = false` opens WSL shells through ConPTY, as before the relay.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// The settings were read.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
 pub const INPUT: u8 = 1;
 pub const SIZE: u8 = 2;
 
@@ -202,7 +210,7 @@ exec "$h" "$@""#;
         /// For a WSL shell (`wsl.exe -d Ubuntu --cd ~`) when this build has the relay.
         pub fn of(command: Option<&str>) -> Option<Wsl> {
             let (distro, cwd) = crate::wsl::shell_parts(command?)?;
-            (!RELAYS.is_empty()).then_some(Wsl { distro, cwd })
+            (!RELAYS.is_empty() && ENABLED.load(Ordering::Relaxed)).then_some(Wsl { distro, cwd })
         }
     }
 

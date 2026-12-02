@@ -214,6 +214,7 @@
   "settings.underline": "밑줄",
   "settings.vertical": "세로",
   "settings.window": "창",
+  "settings.wsl_relay": "WSL 칸을 중계로 열기 (끄면 Windows 콘솔)",
   "ssh.algo_cipher": "암호화",
   "ssh.algo_compression": "압축",
   "ssh.algo_kex": "키 교환",

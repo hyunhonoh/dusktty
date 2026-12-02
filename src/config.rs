@@ -106,6 +106,8 @@ pub struct Config {
     pub start_in_english: bool,
     /// `ssh-config`: whose `~/.ssh` dusktty's SSH reads, Windows' or a WSL distribution's.
     pub ssh_config: crate::wsl::SshConfig,
+    /// `wsl-relay`: WSL shells through dusktty's relay instead of Windows' console.
+    pub wsl_relay: bool,
 }
 
 impl Default for Config {
@@ -148,6 +150,7 @@ impl Default for Config {
             language: String::new(),
             start_in_english: true,
             ssh_config: crate::wsl::SshConfig::Auto,
+            wsl_relay: true,
         }
     }
 }
@@ -203,7 +206,7 @@ const BUNDLED_THEMES: &[(&str, &str)] = &[
 const LEGACY_GHOSTTY_KEYS: &[&str] = &["background-blur-radius", "scrollback-limit"];
 
 /// Keys of dusktty's own.
-const OWN_KEYS: &[&str] = &["font", "font_size", "scrollback", "shortcut-hint", "ghostty-config", "start-in-english", "ssh-config"];
+const OWN_KEYS: &[&str] = &["font", "font_size", "scrollback", "shortcut-hint", "ghostty-config", "start-in-english", "ssh-config", "wsl-relay"];
 
 impl Config {
     /// Problems come back as messages to show; a bad line is skipped, so a typo never
@@ -608,6 +611,7 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<(), String> {
         "shortcut-hint" => cfg.shortcut_hint = flag(key)?,
         "ghostty-config" => cfg.ghostty_config = flag(key)?,
         "start-in-english" => cfg.start_in_english = flag(key)?,
+        "wsl-relay" => cfg.wsl_relay = flag(key)?,
         "ssh-config" => cfg.ssh_config = crate::wsl::SshConfig::parse(value).ok_or_else(|| bad("ssh-config (auto, windows, wsl, wsl:<distribution>)"))?,
         "foreground" => cfg.foreground = color(key)?,
         "background" => cfg.background = color(key)?,
@@ -784,6 +788,7 @@ impl Current {
     pub fn load(cli: String, dark: bool) -> Current {
         let (config, problems) = Config::load(&cli, dark);
         crate::wsl::use_for_ssh(&config.ssh_config);
+        crate::relay::set_enabled(config.wsl_relay);
         Current { config, problems, cli, dark }
     }
 

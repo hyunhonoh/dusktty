@@ -214,6 +214,7 @@
   "settings.underline": "Underline",
   "settings.vertical": "Vertical",
   "settings.window": "Window",
+  "settings.wsl_relay": "Open WSL panes through the relay (off: Windows' console)",
   "ssh.algo_cipher": "encryption",
   "ssh.algo_compression": "compression",
   "ssh.algo_kex": "key exchange",
