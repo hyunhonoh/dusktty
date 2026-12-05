@@ -181,6 +181,12 @@ fn parse_action(action: &str) -> Result<Option<KeyAction>, String> {
         "start_search" | "search" => run(Action::Find),
         "copy_to_clipboard" => run(Action::Copy),
         "paste_from_clipboard" => run(Action::Paste),
+        "jump_to_prompt" => match arg.parse::<isize>() {
+            Ok(n) => run(Action::JumpToPrompt(n)),
+            _ => Ok(None),
+        },
+        // dusktty's own; Ghostty has none.
+        "toggle_broadcast_input" => run(Action::ToggleBroadcast),
         _ => Ok(None),
     }
 }

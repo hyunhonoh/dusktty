@@ -25,7 +25,7 @@ use libghostty_vt::mode::Mode as TermMode;
 use libghostty_vt::mouse;
 use libghostty_vt::paste;
 use libghostty_vt::point::{Coordinate, Point as GridPoint, Space};
-use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
+use libghostty_vt::render::{CellIterator, ImageLayer, RenderState, RowIterator};
 use libghostty_vt::screen::{CellWide, Screen};
 use libghostty_vt::search::{MatchBuffer, Search, Status as SearchStatus};
 use libghostty_vt::selection::Selection;
@@ -36,6 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::actions;
 use crate::config::{Config, CursorShape, Padding};
+use crate::images::{Images, Placement};
 use crate::input::{InputEvent, TextInput};
 use crate::lang::t;
 use crate::links;
@@ -143,6 +144,18 @@ pub enum PaneEvent {
     Close,
     /// Enter after a dropped connection: connect again in this pane.
     Reconnect,
+    /// Something was typed here while input goes to every pane of the tab.
+    Typed(Typed),
+}
+
+/// What was typed in one pane, for the others of its tab while input goes to all of
+/// them. Each pane encodes a key for its own program (vim's arrows aren't the
+/// shell's), and pastes in its own way.
+#[derive(Clone)]
+pub enum Typed {
+    Key(gpui::Keystroke),
+    Bytes(Vec<u8>),
+    Paste(String),
 }
 
 pub struct TermView {
@@ -217,6 +230,13 @@ pub struct TermView {
     /// or modifyOtherKeys (Claude Code in herdr over ssh: Backspace and Enter did
     /// nothing). WSL shells go around it through the relay when they can.
     conpty: bool,
+    /// What is typed here goes to the other panes of the tab too.
+    broadcast: bool,
+    /// Pictures from the program (Kitty graphics), as textures.
+    images: Images,
+    /// When a playing animation's next frame is due, and the wait for it.
+    image_frame_due: Option<u64>,
+    image_timer: Option<gpui::Task<()>>,
     load: Load,
     _subscriptions: Vec<Subscription>,
 }
@@ -377,6 +397,10 @@ impl TermView {
             scroll_remainder: 0.0,
             focus_reported: false,
             conpty: false,
+            broadcast: false,
+            images: Images::new(),
+            image_frame_due: None,
+            image_timer: None,
             load: Load::default(),
             _subscriptions: subscriptions,
         };
@@ -445,6 +469,7 @@ impl TermView {
     pub fn apply_config(&mut self, window: &Window, config: &Config, cx: &mut Context<Self>) {
         let term = &mut self.term;
         let _ = term.set_scrollback_max_lines(Some(config.scrollback_lines));
+        let _ = term.set_kitty_image_storage_limit(Some(config.image_storage_limit));
         if let Some(bytes) = config.scrollback_bytes {
             let _ = term.set_scrollback_max_bytes(Some(bytes));
         }
@@ -847,10 +872,68 @@ impl TermView {
     }
 
     /// Bytes from a `keybind` text action, sent as if typed.
+    /// Whether what is typed goes to the program (not a login prompt, not closed).
+    pub fn in_session(&self) -> bool {
+        matches!(self.mode, Mode::Session)
+    }
+
     pub fn send_input(&mut self, bytes: Vec<u8>) {
         if matches!(self.mode, Mode::Session) {
             self.send(bytes);
         }
+    }
+
+    /// Lets the window forget this pane's pictures, as the pane is closed.
+    pub fn drop_images(&mut self, window: &mut Window) {
+        for texture in self.images.take_all() {
+            let _ = window.drop_image(texture);
+        }
+    }
+
+    /// Input goes to every pane of the tab, or stops doing so; the panes show it.
+    pub fn set_broadcast(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.broadcast = on;
+        cx.notify();
+    }
+
+    /// What was typed in another pane of the tab. Not into a password asked for
+    /// here before the shell started (the built-in SSH login): that is this pane's.
+    /// A paste comes already allowed: the pane it was typed in asked if it had to.
+    pub fn typed_elsewhere(&mut self, typed: &Typed, cx: &mut Context<Self>) {
+        if !matches!(self.mode, Mode::Session) {
+            return;
+        }
+        match typed {
+            Typed::Key(ks) => {
+                if let Some(bytes) = self.encode_key(ks) {
+                    self.send(bytes);
+                }
+            }
+            Typed::Bytes(bytes) => self.send(bytes.clone()),
+            Typed::Paste(text) => {
+                self.paste_text(text, true);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The scrollback moves to the shell's prompt `delta` commands up (or down),
+    /// where the shell marks its prompts (OSC 133, the shell integration). With no
+    /// prompt that way it moves a page, as Ctrl+Shift+PgUp does in Windows Terminal.
+    /// False on a full-screen program's screen, which has no scrollback.
+    pub fn jump_to_prompt(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        if self.term.active_screen().ok() != Some(Screen::Primary) {
+            return false;
+        }
+        let top = |term: &Terminal| term.scrollbar().map(|s| s.offset).ok();
+        let before = top(&self.term);
+        let _ = self.term.scroll_viewport(ScrollViewport::DeltaPrompt(delta));
+        if top(&self.term) == before {
+            let page = self.grid.map_or(1, |g| (g.rows as isize - 1).max(1));
+            let _ = self.term.scroll_viewport(ScrollViewport::Delta(delta.signum() * page));
+        }
+        cx.notify();
+        true
     }
 
     fn send(&mut self, bytes: Vec<u8>) {
@@ -930,6 +1013,9 @@ impl TermView {
                     cx.notify();
                 } else if let Some(bytes) = self.encode_key(ks) {
                     self.send(bytes);
+                    if self.broadcast {
+                        cx.emit(PaneEvent::Typed(Typed::Key(ks.clone())));
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -993,8 +1079,14 @@ impl TermView {
                 let text = text.replace("\r\n", "\n");
                 // Lines a program doesn't take as one paste run as soon as they arrive
                 // (`curl ... | sh` put on the clipboard by a web page or a server):
-                // ask first, as Ghostty does (`clipboard-paste-protection`).
-                if self.paste_text(&text, !self.paste_protection) {
+                // ask first, as Ghostty does (`clipboard-paste-protection`). Going to
+                // every pane, it is asked here if it would be unsafe in any of them:
+                // another may run a program without bracketed paste.
+                let ask_for_all = self.broadcast && self.paste_protection && !paste::is_safe(&text);
+                if !ask_for_all && self.paste_text(&text, !self.paste_protection) {
+                    if self.broadcast {
+                        cx.emit(PaneEvent::Typed(Typed::Paste(text)));
+                    }
                     return cx.notify();
                 }
                 let preview: String = text.lines().take(3).collect::<Vec<_>>().join("\n");
@@ -1007,6 +1099,9 @@ impl TermView {
                     if answer.await == Ok(1) {
                         let _ = this.update(cx, |this, cx| {
                             this.paste_text(&text, true);
+                            if this.broadcast {
+                                cx.emit(PaneEvent::Typed(Typed::Paste(text)));
+                            }
                             cx.notify();
                         });
                     }
@@ -1344,6 +1439,8 @@ impl TermView {
     /// Read the visible screen into plain drawing instructions.
     fn snapshot(&mut self) -> Option<Frame> {
         let hits = self.search_hits();
+        // Before the screen is read: a new animation frame is a new picture.
+        self.image_frame_due = Images::animate(&self.term, image_clock());
         let snapshot = self.render_state.update(&self.term).ok()?;
         let colors = snapshot.colors().ok()?;
         let cursor_style = snapshot.cursor_visual_style().ok()?;
@@ -1363,6 +1460,7 @@ impl TermView {
             cursor_style,
             cursor_color: colors.cursor.unwrap_or(colors.foreground),
             cursor_cell: None,
+            images: Vec::new(),
         };
 
         let mut rows = self.rows.update(&snapshot).ok()?;
@@ -1475,6 +1573,7 @@ impl TermView {
             flush(&mut run, &mut frame.texts);
             y += 1;
         }
+        frame.images = self.images.update(&snapshot, &self.term).to_vec();
         Some(frame)
     }
 }
@@ -1601,6 +1700,7 @@ struct Frame {
     cursor_style: CursorStyle,
     cursor_color: Rgb,
     cursor_cell: Option<CursorCell>,
+    images: Vec<Placement>,
 }
 
 /// Encode a mouse event at a known cell. The encoder works in whole pixels, which
@@ -1904,6 +2004,11 @@ impl Focusable for TermView {
     }
 }
 
+/// Milliseconds on one clock for every pane, as libghostty's animations want.
+fn image_clock() -> u64 {
+    crate::log::started().elapsed().as_millis() as u64
+}
+
 /// Logged once each, for how long starting up takes.
 static FIRST_FRAME: std::sync::Once = std::sync::Once::new();
 static FIRST_OUTPUT: std::sync::Once = std::sync::Once::new();
@@ -1937,6 +2042,8 @@ impl Render for TermView {
             .on_scroll_wheel(cx.listener(Self::scroll))
             .relative()
             .child(TermElement { view: cx.entity() })
+            // Over the padding, so the grid keeps its size and the program isn't resized.
+            .children(self.broadcast.then(|| div().absolute().inset_0().border_2().border_color(self.ui.accent)))
             .children(self.find_bar(cx))
     }
 }
@@ -1972,6 +2079,9 @@ impl EntityInputHandler for TermView {
         self.preedit = None;
         if !text.is_empty() {
             self.type_text(text);
+            if self.broadcast && matches!(self.mode, Mode::Session) {
+                cx.emit(PaneEvent::Typed(Typed::Bytes(text.as_bytes().to_vec())));
+            }
         }
         cx.notify();
     }
@@ -2008,7 +2118,13 @@ struct Painted {
     cursor: Vec<gpui::PaintQuad>,
     over_cursor: Vec<(Point<Pixels>, ShapedLine)>,
     line_height: Pixels,
+    /// Pictures below the cell backgrounds, below the text and above it: where each
+    /// image goes whole, the part of that to show (inside the grid), and the image.
+    images: [Vec<Picture>; 3],
 }
+
+/// Where an image goes whole, the part of that to show, and the image.
+type Picture = (Bounds<Pixels>, Bounds<Pixels>, std::sync::Arc<gpui::RenderImage>);
 
 impl IntoElement for TermElement {
     type Element = Self;
@@ -2052,7 +2168,7 @@ impl Element for TermElement {
         cx: &mut App,
     ) -> Option<Painted> {
         let focused = self.view.read(cx).focus.is_focused(window);
-        self.view.update(cx, |view, _| {
+        self.view.update(cx, |view, view_cx| {
             let text_system = window.text_system().clone();
             let font_id = text_system.resolve_font(&view.font);
             let font_size = view.font_size;
@@ -2062,6 +2178,20 @@ impl Element for TermElement {
             let reading = Instant::now();
             let frame = view.snapshot()?;
             let reading = reading.elapsed();
+            for texture in view.images.take_stale() {
+                let _ = window.drop_image(texture);
+            }
+            // An animation scrolled out of sight is left until it is seen again.
+            if let (Some(due), None, true) = (view.image_frame_due, &view.image_timer, view.images.showing()) {
+                let wait = Duration::from_millis(due.saturating_sub(image_clock()).max(8));
+                view.image_timer = Some(view_cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.image_timer = None;
+                        cx.notify();
+                    });
+                }));
+            }
             let opacity = view.opacity;
 
             let at = |col: u16, row: u16| point(grid.origin.x + cell.width * col as f32, grid.origin.y + cell.height * row as f32);
@@ -2140,6 +2270,33 @@ impl Element for TermElement {
                 .collect();
             view.load.frame(reading, shaping.elapsed(), lines.len());
 
+            // Placed in the whole pixels the terminal was told a cell has, and drawn
+            // over the cells as they are.
+            let unit = |cell: Pixels| cell / (f32::from(cell) as u32).max(1) as f32;
+            let (unit_x, unit_y) = (unit(cell.width), unit(cell.height));
+            let grid_bounds = Bounds::new(grid.origin, size(cell.width * grid.cols as f32, cell.height * grid.rows as f32));
+            let mut images: [Vec<_>; 3] = Default::default();
+            for p in &frame.images {
+                let origin = point(
+                    grid.origin.x + cell.width * p.col as f32 + unit_x * p.offset.0 as f32,
+                    grid.origin.y + cell.height * p.row as f32 + unit_y * p.offset.1 as f32,
+                );
+                let shown = Bounds::new(origin, size(unit_x * p.size.0 as f32, unit_y * p.size.1 as f32));
+                // The whole image, scaled so the part shown fills `shown`, cut to it.
+                let [x, y, w, h] = p.source;
+                let (scale_x, scale_y) = (shown.size.width / w as f32, shown.size.height / h as f32);
+                let whole = Bounds::new(
+                    point(origin.x - scale_x * x as f32, origin.y - scale_y * y as f32),
+                    size(scale_x * p.image.0 as f32, scale_y * p.image.1 as f32),
+                );
+                let layer = match p.layer {
+                    ImageLayer::BelowBackground => 0,
+                    ImageLayer::BelowText => 1,
+                    ImageLayer::AboveText => 2,
+                };
+                images[layer].push((whole, shown.intersect(&grid_bounds), p.texture.clone()));
+            }
+
             let mut cursor = Vec::new();
             let mut over_cursor = Vec::new();
             view.cursor_bounds = None;
@@ -2194,6 +2351,7 @@ impl Element for TermElement {
                 cursor,
                 over_cursor,
                 line_height: cell.height,
+                images,
             })
         })
     }
@@ -2211,13 +2369,23 @@ impl Element for TermElement {
         let focus = self.view.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
         let Some(p) = painted.take() else { return };
+        let pictures = |window: &mut Window, list: &[Picture]| {
+            for (whole, shown, texture) in list {
+                window.with_content_mask(Some(gpui::ContentMask { bounds: *shown }), |window| {
+                    let _ = window.paint_image(*whole, Default::default(), texture.clone(), 0, false);
+                });
+            }
+        };
         window.paint_quad(fill(bounds, p.background));
+        pictures(window, &p.images[0]);
         for (b, color) in p.quads {
             window.paint_quad(fill(b, color));
         }
+        pictures(window, &p.images[1]);
         for (origin, line) in &p.lines {
             let _ = line.paint(*origin, p.line_height, window, cx);
         }
+        pictures(window, &p.images[2]);
         for quad in p.cursor {
             window.paint_quad(quad);
         }

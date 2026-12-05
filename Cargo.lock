@@ -1719,13 +1719,14 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dusktty"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "block",
  "data-encoding",
  "dirs 5.0.1",
  "gpui",
  "hmac 0.13.0",
+ "image",
  "libc",
  "libghostty-vt",
  "objc",
@@ -3478,6 +3479,7 @@ dependencies = [
  "bitflags 2.13.2",
  "int-enum",
  "libghostty-vt-sys",
+ "png 0.18.1",
 ]
 
 [[package]]

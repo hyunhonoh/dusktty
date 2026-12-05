@@ -60,6 +60,8 @@ src/
   term.rs       칸 하나: 그리기, 키·마우스, IME, 선택, 검색, 링크
   boxes.rs      선·블록 문자(─│┌╔═█▄░ 등)를 글꼴 대신 칸을 채우는 사각형으로 (줄 높이가 글꼴보다 커도 선이 이어짐,
                 같은 문자가 이어지면 사각형 하나, 둥근 모서리는 각지게, 대각선과 밑줄·취소선 붙은 선은 글꼴에 맡김)
+  images.rs     프로그램이 보낸 그림(kitty 그래픽)을 GPUI 텍스처로
+  integration.rs  셸 통합: zsh가 프롬프트 위치를 알리게(OSC 133) shell-integration/zsh/.zshenv를 끼움
   keys.rs       키 인코딩
   links.rs      글자 속 주소 찾기
   workspace.rs  창 하나: 탭, 분할 트리, 단축키, 알림 표시
@@ -94,7 +96,8 @@ Event: Output(bytes) | Notice(text) | Prompt(text, echo, reply) | Exited | Close
 - **시작**: `$SHELL`을 로그인 셸로(`-l`) 띄운다. 작업 폴더는 홈, 또는 새 분할이면 이웃 칸의 현재 폴더(Windows는 늘 홈: cmd는 폴더를 알리지 않는다. WSL 셸 칸은 중계가 알린 폴더(ConPTY로 열렸으면 OSC 7)를 `wsl.exe --cd`로 넘긴다, 10-4).
 - **환경 변수**: `TERM=xterm-256color`(설정 `term`으로 바꿀 수 있음), `COLORTERM=truecolor`,
   `TERM_PROGRAM=dusktty`, `TERM_PROGRAM_VERSION`. `xterm-ghostty`는 쓰지 않는다. Ghostty와 똑같이
-  동작한다고 보장할 수 없어서다.
+  동작한다고 보장할 수 없어서다. 맥의 기본 셸이 zsh면 셸 통합(6장 명령 단위 이동)을 위해 시작할 때만 `ZDOTDIR`을
+  dusktty 상태 폴더로 두고(원래 값은 `DUSKTTY_ZDOTDIR`), 그곳 `.zshenv`가 바로 되돌린다. 셸 안에서는 둘 다 원래대로다.
 - **읽기**: `portable-pty`의 읽기는 블로킹이라 칸마다 스레드 하나가 읽어 채널로 보낸다(`blocking_send`).
   **채널은 크기 제한을 둔다.** 출력이 쏟아지면(`cat` 큰 파일) 읽기 스레드가 멈추고, 그러면 셸도
   PTY에서 막혀 메모리가 늘지 않는다.
@@ -142,9 +145,11 @@ Ghostty 기본 단축키를 따른다. 손에 익은 것이 그대로 통하게 
 | 전체 선택 | `Cmd+A` (화면과 스크롤백, `Cmd+C`로 복사) |
 | 칸 크게 보기 | `Cmd+Shift+Enter` (분할된 탭에서 지금 칸만 탭 전체로, 다시 누르면 원래대로. 칸을 옮기거나 분할하면 풀린다) |
 | 전체 화면 | `Ctrl+Cmd+F` |
+| 모든 칸에 같이 입력 | `Cmd+Opt+I` (켜고 끄기, iTerm2와 같음. Ghostty에서는 인스펙터 키) |
+| 이전 / 다음 프롬프트로 | `Cmd+↑` / `Cmd+↓` |
 
 - **Windows**는 Windows Terminal 방식: `Ctrl+Shift+` T(새 탭) N(새 창) W(칸 닫기) P(팔레트) F(검색) K(지우기) A(전체 선택)
-  O(원격) L(배치) `[` `]`(칸 이동) Enter(칸 크게), `Alt+Shift+=` / `-`(오른쪽·아래 분할), `Alt+방향키`(칸 이동),
+  O(원격) L(배치) `[` `]`(칸 이동) Enter(칸 크게) I(모든 칸에 같이 입력) PgUp·PgDn(이전·다음 프롬프트), `Alt+Shift+=` / `-`(오른쪽·아래 분할), `Alt+방향키`(칸 이동),
   `Ctrl+Alt+1…9`(탭), `Ctrl+,`(설정), `Ctrl+=` `-` `0`(글꼴 크기), `F11`(전체 화면), `Ctrl+Shift+Q`(끝내기, 맥의 `Cmd+Q`처럼 묻지 않고 세션을 저장).
 - **탭**: 탭 줄에서 끌어 순서를 바꾼다. 탭을 두 번 누르거나 팔레트 "탭 이름 바꾸기"로 이름을 정한다(비우면 프로그램 제목으로
   돌아감). 정한 이름은 배치·세션에 저장된다(`names`).
@@ -153,6 +158,35 @@ Ghostty 기본 단축키를 따른다. 손에 익은 것이 그대로 통하게 
 - **분할 크기 조절**: 칸 사이 경계선을 끌어서. 비율은 분할 노드에 저장한다(배치 저장에 필요).
   GPUI의 `on_drag` / `on_drag_move`를 쓴다.
 - **입력 칸 표시**: 입력받지 않는 칸을 살짝 어둡게.
+- **모든 칸에 같이 입력** (iTerm2의 Broadcast Input): 켜면 지금 탭의 모든 칸에 강조색 테두리, 탭 이름 앞에 `⇉`. 한 칸에서 친
+  것이 탭의 다른 칸에도 간다. 키는 칸마다 그 칸의 프로그램에 맞게 다시 인코딩한다(vim의 화살표와 셸의 화살표가 다름).
+  확정된 글자(한글 포함), 붙여넣기, `keybind`의 `text:`도 간다. 붙여넣기는 어느 칸에서든 바로 실행될 수 있는 글(줄바꿈 등,
+  `paste::is_safe`)이면 친 칸에서 한 번 묻는다: 친 칸이 괄호 붙여넣기를 받아도 다른 칸의 프로그램은 아닐 수 있다.
+  마우스는 칸마다 위치가 달라 보내지 않는다. 칸 크게 보기 중에는 보이지 않는 칸에 넣지 않는다.
+  dusktty가 직접 받는 비밀번호(내장 SSH 로그인) 칸에는 넣지 않는다. 이 컴퓨터의 프로그램이 비밀번호를 묻는 중(에코 꺼짐,
+  로컬 `sudo` 등)이면 그 칸에서 친 것은 같이 비밀번호를 묻는 칸에만 간다(다른 칸의 명령줄에 글자로 찍히지 않게).
+  원격 서버의 `sudo`처럼 서버가 묻는 비밀번호는 묻는지 알 수 없으므로, 이미 풀린 칸에는 글자로 찍힐 수 있다.
+  켜면 알림에 끄는 키를 함께 보이고, 창 제목에도 `⇉`(탭 줄이 숨은 Windows 한 탭에서도 보이게).
+  탭마다 따로이고, 켠 탭에서 분할한 칸도 같이 받는다. 저장하지 않는다.
+- **명령 단위 이동**: 셸이 프롬프트 위치를 알리면(OSC 133) `Cmd+↑`/`Cmd+↓`로 스크롤백을 이전·다음 프롬프트로 옮긴다(libghostty
+  `ScrollViewport::DeltaPrompt`). 이 맥의 zsh 칸은 dusktty가 알아서 알리게 한다(셸 통합): `ZDOTDIR`을 dusktty 상태 폴더의
+  `shell-integration/zsh`로 두고 시작하면, 그곳 `.zshenv`가 원래 `ZDOTDIR`을 되돌리고 사용자의 `.zshenv`를 읽은 뒤 첫 프롬프트에서
+  훅을 단다. precmd 훅이 `133;A`(그다음 프롬프트가 그려짐), zle `line-init`이 `133;B`, preexec이 `133;C`, 다음 precmd가
+  `133;D;종료코드`를 직접 찍는다. PS1에 넣지 않아 테마가 PS1을 매번 새로 써도(powerlevel10k 등) 표시가 남는다.
+  기본 셸(`$SHELL`)로 여는 칸만(`command`로 정한 셸·SSH·WSL·Windows 칸은 아님).
+  `shell-integration = none`이면 하지 않는다. bash, 원격 서버, herdr 안의 셸은 셸이 직접 알려야 한다. 그쪽에 프롬프트가 없으면
+  한 쪽씩 스크롤한다(Windows Terminal의 `Ctrl+Shift+PgUp`처럼, 셸 통합이 없는 Windows 칸에서는 늘 이렇게). 대체 화면에서는 키를 프로그램에 넘긴다.
+- **그림** (kitty 그래픽 프로토콜, `kitten icat`, yazi 미리보기 등): libghostty가 그림을 보관하고 칸 위치·크기·겹침 순서를 알려 주면
+  (`ImageIterator`), 그림마다 BGRA 텍스처를 하나 만들어 글자 아래나 위에 그린다. 그림의 일부만 놓으면(source 영역) 텍스처를
+  자르지 않고 그 부분만 보이게 잘라 그린다(같은 그림을 여러 조각으로 놓아도 텍스처는 하나). 목록은 libghostty의 세대 값이
+  바뀔 때만 다시 읽는다. 화면에서 사라진 텍스처는 다시 스크롤해 올 때를 위해 64MB까지 최근 것부터 두고, 지워졌거나 바뀐
+  그림의 것과 넘친 것은 창에서 내린다. GPUI 아틀라스는 내린 텍스처의 자리를 돌려주지 않아서(`remove`가 개수만 셈)
+  `vendor/gpui`의 Metal·DirectX 아틀라스가 그 자리를 비우게 고쳤다. PNG는 png 크레이트로 푼다. 움직이는 그림은 화면에 그림이
+  있을 때만 다음 프레임 시각에 맞춰 다시 그린다(스크롤해 안 보이면 멈춤). PNG 풀기는 출력을 읽는 UI 스레드에서 하므로 큰 그림
+  (4K PNG 약 65ms)은 그동안 화면이 잠깐 멈춘다. libghostty 보관분과 별도로 화면의 그림만큼 BGRA 사본과 GPU 사본이 든다.
+  파일·임시 파일·공유 메모리로 보내는 방식은 끈 채로 둔다(원격 프로그램이 이 맥의 파일을 읽지 못하게). 칸마다 화면별
+  `image-storage-limit`(기본 320MB, Ghostty와 같음, 0이면 끔)까지. iTerm2 방식(OSC 1337)과 Sixel은 libghostty가 받지 않아 안 된다.
+  Windows의 ConPTY 칸(cmd·PowerShell)은 ConPTY가 그림 신호를 버려 안 된다(WSL 중계·SSH 칸은 됨).
 - 설정의 `keybind`로 바꿀 수 있다(8장).
 - **붙여넣기 보호**: 줄바꿈이 든 글을 브래킷 붙여넣기를 쓰지 않는 프로그램에 붙여넣으면 미리보기와 함께 묻는다
   (Ghostty `clipboard-paste-protection`, 기본 켬, 설정 창에서 끌 수 있음). zsh처럼 브래킷 붙여넣기를 쓰면 묻지 않는다.
@@ -217,8 +251,8 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
 | 글꼴 | `font-family`, `font-size` |
 | 커서·마우스 | `cursor-style`, `cursor-style-blink`, `mouse-hide-while-typing`, `copy-on-select` |
 | 창 | `background-opacity`, `background-blur`, `window-padding-x`, `window-padding-y`, `window-padding-balance`, `confirm-close-surface` |
-| 셸 | `term`, `scrollback-limit-bytes`/`-lines`, `working-directory`, `command` |
-| 키 | `keybind`: `text:`·`csi:`·`esc:`, `new_tab`, `new_window`, `new_split`, `goto_split`, `close_surface`, `next/previous_tab`, `goto_tab`, `increase/decrease/reset_font_size`, `toggle_command_palette`, `start_search`, `copy_to_clipboard`, `paste_from_clipboard`, `unbind`, `ignore`. 그 밖의 동작과 키 순서(`ctrl+a>c`)는 넘긴다. 사용자가 다시 정한 키는 기본 단축키에서 빠진다. |
+| 셸 | `term`, `scrollback-limit-bytes`/`-lines`, `working-directory`, `command`, `shell-integration`(`none`이면 끔), `image-storage-limit` |
+| 키 | `keybind`: `text:`·`csi:`·`esc:`, `new_tab`, `new_window`, `new_split`, `goto_split`, `close_surface`, `next/previous_tab`, `goto_tab`, `increase/decrease/reset_font_size`, `toggle_command_palette`, `start_search`, `copy_to_clipboard`, `paste_from_clipboard`, `jump_to_prompt:-1`·`:1`, `unbind`, `ignore`, dusktty 전용 `toggle_broadcast_input`. 그 밖의 동작과 키 순서(`ctrl+a>c`)는 넘긴다. 사용자가 다시 정한 키는 기본 단축키에서 빠진다. |
 
 **테마**
 

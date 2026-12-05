@@ -1,6 +1,6 @@
 [package]
 name = "dusktty"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 description = "A terminal for the Mac and Windows"
 license = "MIT"
@@ -8,13 +8,16 @@ publish = false
 
 [dependencies]
 # libghostty-vt 1.0.2 (Ghostty tag vt-1.0.2). The crates.io release (0.2.2) predates vt-1.0.
-libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de" }
+# `png`: the png crate (already in the tree through gpui) decodes the pictures programs send.
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de", features = ["png"] }
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
 # For hashed known_hosts lines, as russh reads them (same versions).
 data-encoding = "2.11.1"
 # Already in the tree; for the Downloads folder where the system keeps it (moved to D:\ or OneDrive on Windows).
 dirs = "=5.0.1"
 hmac = "0.13.0"
+# Already in the tree through gpui; its image buffers carry the pictures programs send.
+image = { version = "0.25.10", default-features = false }
 libc = "0.2.191"
 portable-pty = "=0.9.0"
 russh-sftp = "=3.0.1"

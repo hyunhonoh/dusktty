@@ -47,6 +47,9 @@ actions!(
         SelectAll,
         ToggleFullScreen,
         ToggleSplitZoom,
+        ToggleBroadcast,
+        PrevPrompt,
+        NextPrompt,
         SecureKeyboardEntry,
     ]
 );
@@ -98,6 +101,9 @@ pub fn key_bindings(config: &Config) -> Vec<KeyBinding> {
         "cmd-a" => SelectAll,
         "ctrl-cmd-f" => ToggleFullScreen,
         "cmd-shift-enter" => ToggleSplitZoom,
+        "alt-cmd-i" => ToggleBroadcast,
+        "cmd-up" => PrevPrompt,
+        "cmd-down" => NextPrompt,
     }
     bindings
 }
@@ -136,6 +142,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action(t!("menu.split_right"), SplitRight),
                 MenuItem::action(t!("menu.split_down"), SplitDown),
+                MenuItem::action(t!("menu.broadcast"), ToggleBroadcast),
                 MenuItem::separator(),
                 MenuItem::action(t!("menu.close_pane"), ClosePane),
             ],
@@ -149,6 +156,9 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action(t!("menu.clear"), ClearScreen),
                 MenuItem::action(t!("menu.find"), Find),
+                MenuItem::separator(),
+                MenuItem::action(t!("menu.prev_prompt"), PrevPrompt),
+                MenuItem::action(t!("menu.next_prompt"), NextPrompt),
             ],
         },
         Menu {

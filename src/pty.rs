@@ -427,7 +427,16 @@ fn command(spec: &Spec, term: &str) -> CommandBuilder {
             cmd
         }
         // The user's shell as a login shell, in the home folder unless told otherwise.
-        None => CommandBuilder::new_default_prog(),
+        None => {
+            #[allow(unused_mut)]
+            let mut cmd = CommandBuilder::new_default_prog();
+            #[cfg(unix)]
+            {
+                let shell = cmd.get_shell();
+                crate::integration::apply(&mut cmd, &shell);
+            }
+            cmd
+        }
     };
     if let Some(cwd) = &spec.cwd {
         cmd.cwd(cwd);

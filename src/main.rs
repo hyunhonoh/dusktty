@@ -15,6 +15,8 @@ mod fonts;
 mod ghostty_keys;
 mod gpu;
 mod hosts;
+mod images;
+mod integration;
 mod input;
 mod keyboard;
 mod keys;
@@ -51,6 +53,8 @@ static OWNS_SESSION: AtomicBool = AtomicBool::new(true);
 
 fn main() {
     log::init();
+    // Before any terminal exists, as libghostty asks.
+    images::install_png_decoder();
     let raw: Vec<String> = std::env::args().skip(1).collect();
     // The language first (it may be given on the command line too), so every message
     // from here on is in it; the command line is read again for its messages.

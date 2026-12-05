@@ -20,7 +20,7 @@ use crate::palette::{Command, Palette, PaletteEvent, Pick};
 use crate::layout;
 use crate::pty;
 use crate::ssh;
-use crate::term::{hsla, PaneEvent, TermView};
+use crate::term::{hsla, PaneEvent, TermView, Typed};
 use crate::transfer::{self, Update};
 use crate::ui::Ui;
 
@@ -103,11 +103,30 @@ struct Tab {
     mark: Option<Mark>,
     /// The name given by hand, in place of the program's title.
     name: Option<String>,
+    /// What is typed goes to every pane (Cmd+Opt+I).
+    broadcast: bool,
 }
 
 impl Tab {
     fn new(root: Node, focused: Entity<TermView>) -> Tab {
-        Tab { root, focused, zoomed: false, mark: None, name: None }
+        Tab { root, focused, zoomed: false, mark: None, name: None, broadcast: false }
+    }
+
+    /// What was typed in `from`, into the tab's other panes. None while one pane
+    /// fills the tab: what can't be seen isn't typed into. A password a program here
+    /// asks for (echo off, as sudo reads it) goes only to panes asking for one too,
+    /// not onto a shell's command line in plain sight. Remote programs don't say.
+    fn mirror(&self, from: EntityId, typed: &Typed, backends: &HashMap<EntityId, Backend>, cx: &mut App) {
+        if self.zoomed {
+            return;
+        }
+        let password = |id: EntityId| backends.get(&id).and_then(Backend::local).is_some_and(pty::Shell::reading_password);
+        let secret = password(from);
+        let mut panes = Vec::new();
+        self.root.panes(&mut panes);
+        for view in panes.into_iter().filter(|v| v.entity_id() != from && (!secret || password(v.entity_id()))) {
+            view.update(cx, |view, cx| view.typed_elsewhere(typed, cx));
+        }
     }
 }
 
@@ -339,6 +358,10 @@ pub enum Action {
     ToggleFullScreen,
     /// The focused pane fills the tab, or the splits come back.
     ToggleSplitZoom,
+    /// What is typed goes to every pane of the tab, or only to the focused one again.
+    ToggleBroadcast,
+    /// The scrollback to the shell's prompt this many commands down (up if negative).
+    JumpToPrompt(isize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -687,6 +710,11 @@ impl Workspace {
                 }
                 this.attention(view, window, cx);
             }
+            PaneEvent::Typed(typed) => {
+                if let Some(tab) = this.tabs.iter().find(|t| t.broadcast && t.root.contains(view.entity_id())) {
+                    tab.mirror(view.entity_id(), typed, &this.backends, cx);
+                }
+            }
             PaneEvent::Activity => {
                 let active = this.active;
                 if let Some((i, tab)) = this.tabs.iter_mut().enumerate().find(|(_, t)| t.root.contains(view.entity_id())) {
@@ -801,6 +829,9 @@ impl Workspace {
                 let tab = &mut self.tabs[self.active];
                 tab.zoomed = false;
                 tab.root.split(tab.focused.entity_id(), view.clone(), axis, self.next_split);
+                if tab.broadcast {
+                    view.update(cx, |view, cx| view.set_broadcast(true, cx));
+                }
                 tab.focused = view.clone();
                 window.focus(&view.focus_handle(cx));
             }
@@ -951,6 +982,24 @@ impl Workspace {
             Action::Paste => {
                 let view = self.tabs[self.active].focused.clone();
                 view.update(cx, |view, cx| view.paste(window, cx));
+            }
+            Action::ToggleBroadcast => {
+                let tab = &mut self.tabs[self.active];
+                tab.broadcast = !tab.broadcast;
+                let on = tab.broadcast;
+                let mut panes = Vec::new();
+                tab.root.panes(&mut panes);
+                for view in panes {
+                    view.update(cx, |view, cx| view.set_broadcast(on, cx));
+                }
+                let keys = if cfg!(target_os = "macos") { "⌘⌥I" } else { "Ctrl+Shift+I" };
+                let text = if on { t!("broadcast.on", keys = keys) } else { t!("broadcast.off").to_string() };
+                self.notice(&text, cx);
+                self.sync_title(window, cx);
+            }
+            Action::JumpToPrompt(delta) => {
+                let view = self.tabs[self.active].focused.clone();
+                return view.update(cx, |view, cx| view.jump_to_prompt(delta, cx));
             }
             Action::Find => {
                 let view = self.tabs[self.active].focused.clone();
@@ -1335,6 +1384,12 @@ impl Workspace {
 
     fn close_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|t| t.root.contains(id)) else { return };
+        // Its pictures leave the window's memory with it.
+        let mut panes = Vec::new();
+        self.tabs[index].root.panes(&mut panes);
+        if let Some(view) = panes.iter().find(|v| v.entity_id() == id) {
+            view.update(cx, |view, _| view.drop_images(window));
+        }
         // Dropping the view drops its command channel, which closes that shell.
         self.subscriptions.remove(&id);
         self.backends.remove(&id);
@@ -1349,7 +1404,7 @@ impl Workspace {
             } else {
                 tab.focused
             };
-            self.tabs.insert(index, Tab { name: tab.name, ..Tab::new(root, focused) });
+            self.tabs.insert(index, Tab { name: tab.name, broadcast: tab.broadcast, ..Tab::new(root, focused) });
         } else if self.active > index || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -1493,7 +1548,12 @@ impl Workspace {
     }
 
     fn sync_title(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = self.tabs.get(self.active).map(|t| self.tab_title(t, cx)).unwrap_or_else(|| NAME.into());
+        let title = match self.tabs.get(self.active) {
+            // Off the Mac the tab bar hides with one tab: the window's title says it.
+            Some(t) if t.broadcast => format!("⇉ {}", self.tab_title(t, cx)),
+            Some(t) => self.tab_title(t, cx),
+            None => NAME.into(),
+        };
         let bell = self.tabs.iter().any(|t| t.mark == Some(Mark::Bell));
         window.set_window_title(&if bell { format!("🔔 {title}") } else { title });
     }
@@ -1518,7 +1578,12 @@ impl Workspace {
             if let Some(action) = self.config.keybind(&event.keystroke).cloned() {
                 match action {
                     KeyAction::Text(bytes) => {
-                        let view = self.tabs[self.active].focused.clone();
+                        let tab = &self.tabs[self.active];
+                        let view = tab.focused.clone();
+                        // As typed: only from a pane taking input.
+                        if tab.broadcast && view.read(cx).in_session() {
+                            tab.mirror(view.entity_id(), &Typed::Bytes(bytes.clone()), &self.backends, cx);
+                        }
                         view.update(cx, |view, _| view.send_input(bytes));
                         cx.stop_propagation();
                     }
@@ -1662,7 +1727,8 @@ impl Workspace {
     /// A tab's title as its label shows it: marked while one pane fills it.
     fn label(&self, tab: &Tab, cx: &Context<Self>) -> String {
         let title = self.tab_title(tab, cx);
-        if tab.zoomed { format!("⤢ {title}") } else { title }
+        let title = if tab.zoomed { format!("⤢ {title}") } else { title };
+        if tab.broadcast { format!("⇉ {title}") } else { title }
     }
 
     /// A menu item or its shortcut; a key that did nothing here goes on to the program.
@@ -1702,6 +1768,9 @@ fn commands() -> Vec<Command> {
         c(t!("cmd.full_screen"), "full screen fullscreen", keys("⌃⌘F", "F11"), Action::ToggleFullScreen),
         c(t!("cmd.prev_pane"), "previous pane", keys("⌘[", "Ctrl+Shift+["), Action::CyclePane(false)),
         c(t!("cmd.next_pane"), "next pane", keys("⌘]", "Ctrl+Shift+]"), Action::CyclePane(true)),
+        c(t!("cmd.broadcast"), "broadcast input all panes sync 동시 입력 모든 칸", keys("⌘⌥I", "Ctrl+Shift+I"), Action::ToggleBroadcast),
+        c(t!("cmd.prev_prompt"), "jump previous prompt command mark 이전 명령", keys("⌘↑", "Ctrl+Shift+PgUp"), Action::JumpToPrompt(-1)),
+        c(t!("cmd.next_prompt"), "jump next prompt command mark 다음 명령", keys("⌘↓", "Ctrl+Shift+PgDn"), Action::JumpToPrompt(1)),
         c(t!("cmd.reload"), "reload settings config", "", Action::ReloadSettings),
         c(t!("cmd.open_config"), "open config file edit", "", Action::OpenConfigFile),
         c(t!("cmd.settings"), "settings preferences config", keys("⌘,", "Ctrl+,"), Action::Settings),
@@ -1836,6 +1905,8 @@ fn shortcut(ks: &Keystroke) -> Option<Action> {
                 "[" => Some(Action::CyclePane(false)),
                 "]" => Some(Action::CyclePane(true)),
                 "a" => Some(Action::SelectAll),
+                "up" => Some(Action::JumpToPrompt(-1)),
+                "down" => Some(Action::JumpToPrompt(1)),
                 _ => zoom().or_else(digit),
             },
             (true, false) => match key {
@@ -1848,6 +1919,7 @@ fn shortcut(ks: &Keystroke) -> Option<Action> {
                 "]" | "}" => Some(Action::NextTab),
                 _ => None,
             },
+            (false, true) if key == "i" => Some(Action::ToggleBroadcast),
             (false, true) => arrow(),
             _ => None,
         }
@@ -1869,6 +1941,9 @@ fn shortcut(ks: &Keystroke) -> Option<Action> {
                 "w" => Some(Action::ClosePane),
                 "a" => Some(Action::SelectAll),
                 "enter" => Some(Action::ToggleSplitZoom),
+                "i" => Some(Action::ToggleBroadcast),
+                "pageup" => Some(Action::JumpToPrompt(-1)),
+                "pagedown" => Some(Action::JumpToPrompt(1)),
                 _ => None,
             },
             (false, false, false) if key == "f11" => Some(Action::ToggleFullScreen),
@@ -1944,6 +2019,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::SelectAll, window, cx| this.run_action(Action::SelectAll, window, cx)))
             .on_action(cx.listener(|this, _: &actions::ToggleFullScreen, window, cx| this.run_action(Action::ToggleFullScreen, window, cx)))
             .on_action(cx.listener(|this, _: &actions::ToggleSplitZoom, window, cx| this.run_action(Action::ToggleSplitZoom, window, cx)))
+            .on_action(cx.listener(|this, _: &actions::ToggleBroadcast, window, cx| this.run_action(Action::ToggleBroadcast, window, cx)))
+            .on_action(cx.listener(|this, _: &actions::PrevPrompt, window, cx| this.run_action(Action::JumpToPrompt(-1), window, cx)))
+            .on_action(cx.listener(|this, _: &actions::NextPrompt, window, cx| this.run_action(Action::JumpToPrompt(1), window, cx)))
             // Off the Mac the system's title bar names the window; the row is for tabs.
             .children((cfg!(target_os = "macos") || self.tabs.len() > 1).then(|| self.title_bar(window, cx)))
             .child(

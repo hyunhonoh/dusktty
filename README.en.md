@@ -26,6 +26,9 @@
 - **Ghostty compatible**: reads your Ghostty config, with dusktty's own config on top. Every Ghostty theme when Ghostty is installed, 14 built in otherwise. `theme = light:A,dark:B` follows light and dark mode.
 - **Layouts and restore**: save a window's layout by name and open it with `--layout=name`. The windows, tabs, splits and working folders you quit with come back next time (not the programs that were running).
 - **Built-in SSH**: `~/.ssh/config`, jump hosts, tunnels (from the config, or on the spot with "Forward a Port" in the palette). More tabs and splits over one connection; files dropped on a pane go to the server, and the palette downloads. Old servers (DSA keys, SHA-1, CBC) work too.
+- **Type into all panes**: press ⌘⌥I and what you type in one pane goes to every pane of the tab (the same command on several servers). While on, a server's sudo password goes to every pane too, and shows as plain text where none was asked for.
+- **Jump by prompt**: ⌘↑/⌘↓ moves the scrollback to the previous or next prompt. Automatic when your login shell on macOS is zsh (shell integration; `shell-integration = none` turns it off). In SSH and Windows panes it works when the shell sends OSC 133 marks, otherwise it scrolls a page.
+- **Pictures**: images sent with the Kitty graphics protocol are drawn in the pane (`kitten icat`, yazi previews, over SSH too; not in Windows cmd or PowerShell panes).
 - **Command line**: `-e command`, `--key=value`, and PuTTY-style addresses `[-l user] [-pw password] [-P port] [user@]host` (the password stays in memory).
 - **Small things**: English input at start, secure keyboard entry while a password is asked for (Mac), a check before risky multi-line pastes, ⌘-click links (Ctrl+click on Windows).
 - **Languages**: English and Korean. Add a language pack as `~/.config/dusktty/lang/<code>.json`.
@@ -63,6 +66,8 @@ connecting. Quit with Ctrl+Shift+Q.
 | Command palette | ⌘⇧P | Ctrl+Shift+P |
 | Connect / open layout | ⌘⇧O / ⌘⇧L | Ctrl+Shift+O / L |
 | Find | ⌘F | Ctrl+Shift+F |
+| Type into all panes | ⌘⌥I | Ctrl+Shift+I |
+| Previous / next prompt | ⌘↑ / ⌘↓ | Ctrl+Shift+PgUp / PgDn |
 | Settings | ⌘, | Ctrl+, |
 
 The full list and the design are in [DESIGN.md](DESIGN.md) (Korean).

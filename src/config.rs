@@ -77,6 +77,9 @@ pub struct Config {
     /// `clipboard-paste-protection`: ask before a paste that would run as typed
     /// (lines, with the program not taking bracketed paste).
     pub paste_protection: bool,
+    /// `image-storage-limit`: bytes of pictures a pane keeps for each screen
+    /// (Ghostty's default); 0 turns pictures off.
+    pub image_storage_limit: u64,
     pub padding: Padding,
     /// Spread the space left over by whole cells evenly around the text.
     pub padding_balance: bool,
@@ -108,6 +111,9 @@ pub struct Config {
     pub ssh_config: crate::wsl::SshConfig,
     /// `wsl-relay`: WSL shells through dusktty's relay instead of Windows' console.
     pub wsl_relay: bool,
+    /// `shell-integration`: anything but `none` marks the prompts of zsh (the
+    /// only shell dusktty does this for).
+    pub shell_integration: bool,
 }
 
 impl Default for Config {
@@ -133,6 +139,7 @@ impl Default for Config {
             mouse_hide_while_typing: false,
             copy_on_select: true,
             paste_protection: true,
+            image_storage_limit: 320_000_000,
             padding: Padding { left: 10.0, right: 10.0, top: 6.0, bottom: 6.0 },
             padding_balance: false,
             confirm_close: ConfirmClose::Several,
@@ -151,6 +158,7 @@ impl Default for Config {
             start_in_english: true,
             ssh_config: crate::wsl::SshConfig::Auto,
             wsl_relay: true,
+            shell_integration: true,
         }
     }
 }
@@ -625,6 +633,7 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<(), String> {
         "ghostty-config" => cfg.ghostty_config = flag(key)?,
         "start-in-english" => cfg.start_in_english = flag(key)?,
         "wsl-relay" => cfg.wsl_relay = flag(key)?,
+        "shell-integration" => cfg.shell_integration = value != "none",
         "ssh-config" => cfg.ssh_config = crate::wsl::SshConfig::parse(value).ok_or_else(|| bad("ssh-config (auto, windows, wsl, wsl:<distribution>)"))?,
         "foreground" => cfg.foreground = color(key)?,
         "background" => cfg.background = color(key)?,
@@ -649,6 +658,10 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<(), String> {
         "cursor-style-blink" => cfg.cursor_blink = value.is_empty() || flag(key)?,
         "mouse-hide-while-typing" => cfg.mouse_hide_while_typing = flag(key)?,
         "clipboard-paste-protection" => cfg.paste_protection = flag(key)?,
+        "image-storage-limit" => {
+            cfg.image_storage_limit =
+                value.parse::<u64>().ok().filter(|v| *v <= 4_294_967_295).ok_or_else(|| bad("image-storage-limit (0~4294967295)"))?
+        }
         "copy-on-select" => {
             cfg.copy_on_select = match value {
                 "true" | "clipboard" => true,
@@ -802,6 +815,7 @@ impl Current {
         let (config, problems) = Config::load(&cli, dark);
         crate::wsl::use_for_ssh(&config.ssh_config);
         crate::relay::set_enabled(config.wsl_relay);
+        crate::integration::set_enabled(config.shell_integration);
         Current { config, problems, cli, dark }
     }
 
