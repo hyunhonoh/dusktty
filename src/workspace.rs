@@ -719,7 +719,7 @@ impl Workspace {
             // another message (a download to show, a failure), which matters more.
             PaneEvent::Copied => {
                 if this.config.copy_notice && this.toast.as_ref().is_none_or(|t| t.brief) {
-                    this.show_toast(&t!("toast.copied"), None, COPIED_TIME, cx);
+                    this.show_toast(t!("toast.copied"), None, COPIED_TIME, cx);
                     if let Some(toast) = &mut this.toast {
                         toast.brief = true;
                     }
