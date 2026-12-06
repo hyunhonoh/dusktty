@@ -47,8 +47,9 @@ use workspace::{Launch, Start, Workspace};
 
 /// Set when quitting, so the windows closing with the app don't count as closed by hand.
 static QUITTING: AtomicBool = AtomicBool::new(false);
-/// Cleared when started for one PuTTY-style address: that run neither keeps its
-/// windows nor forgets the session of the everyday ones.
+/// Cleared when started for one PuTTY-style address or one command (`-e`, as a
+/// launcher running plink does): that run neither keeps its windows nor forgets the
+/// session of the everyday ones.
 static OWNS_SESSION: AtomicBool = AtomicBool::new(true);
 
 fn main() {
@@ -61,7 +62,7 @@ fn main() {
     let (settings, _) = config::Config::load(&cli::parse(&raw).settings, false);
     lang::set(&settings.language);
     let cli = cli::parse(&raw);
-    OWNS_SESSION.store(cli.target.is_none(), Ordering::Relaxed);
+    OWNS_SESSION.store(cli.target.is_none() && cli.command.is_none(), Ordering::Relaxed);
     // The arguments may hold a password (-pw); only how many there are is logged.
     log::log!("dusktty {} starting, {} arguments", env!("CARGO_PKG_VERSION"), raw.len());
     gpu::software();

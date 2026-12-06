@@ -285,7 +285,7 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
   JSON. 팔레트 `배치 열기`나 `dusktty --layout=<이름>`으로 새 창에 연다.
 - **마지막 상태 복원**: Ghostty 키 `window-save-state`(`default`/`always`면 복원, `never`면 안 함). `Cmd+Q`(또는 Dock·로그아웃
   종료) 때 모든 창을 `~/Library/Application Support/dusktty/session.json`에 저장하고 다음 실행 때 연다. 창 위치·크기와
-  앞에 있던 탭까지. 창을 손으로 다 닫고 끝내면 세션을 지워 다음엔 새로 시작한다(Windows는 마지막 창을 닫는 것이 끝내기라 그 창 하나를 저장한다. 창 여럿을 다 남기려면 Ctrl+Shift+Q. 파일은 `%LOCALAPPDATA%\dusktty\session.json`). `-e`, PuTTY 주소, `--layout`을 주면 복원하지 않는다. PuTTY 주소로 띄운 실행은 세션을 저장하지도 지우지도 않는다.
+  앞에 있던 탭까지. 창을 손으로 다 닫고 끝내면 세션을 지워 다음엔 새로 시작한다(Windows는 마지막 창을 닫는 것이 끝내기라 그 창 하나를 저장한다. 창 여럿을 다 남기려면 Ctrl+Shift+Q. 파일은 `%LOCALAPPDATA%\dusktty\session.json`). `-e`, PuTTY 주소, `--layout`을 주면 복원하지 않는다. PuTTY 주소나 `-e`로 띄운 실행(런처가 plink를 띄우는 경우 등)은 세션을 저장하지도 지우지도 않는다.
 - 숨은 탭의 칸은 그 탭이 처음 보일 때 셸을 띄운다(칸 크기를 알아야 시작하기 때문).
 - 예: "공부" 배치 = 왼쪽 큰 칸 `herdr`, 오른쪽 위 `nvim notes.md`, 오른쪽 아래 빈 셸.
 - 예: "lab" 배치 = 2×2, 각 칸 `ssh`가 `node1` / `node2` / `node3` / `node4`. `dusktty --layout=lab`으로 연다.
