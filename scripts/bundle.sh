@@ -32,4 +32,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-echo "$app"
+# Signed with a Developer ID from the keychain when there is one (or the identity
+# DUSKTTY_SIGN_IDENTITY names), so macOS takes each new build for the same app and
+# keeps what was allowed: running in the background, screen recording. Without one,
+# ad hoc, which macOS sees as a different app every build.
+identity=${DUSKTTY_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null |
+    sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}
+codesign --force --sign "${identity:--}" --timestamp=none "$app" >/dev/null
+echo "$app (signed: ${identity:-ad hoc})"
