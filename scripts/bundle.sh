@@ -38,5 +38,9 @@ PLIST
 # ad hoc, which macOS sees as a different app every build.
 identity=${DUSKTTY_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null |
     sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}
-codesign --force --sign "${identity:--}" --timestamp=none "$app" >/dev/null
+# A locked keychain (over SSH) or a refused prompt: ad hoc rather than no app.
+if ! codesign --force --sign "${identity:--}" --timestamp=none "$app" >/dev/null 2>&1; then
+    identity=
+    codesign --force --sign - "$app" >/dev/null
+fi
 echo "$app (signed: ${identity:-ad hoc})"

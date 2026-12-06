@@ -28,22 +28,23 @@ static LIVE: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new(
 pub fn hang_up_all() {
     #[cfg(unix)]
     for (shell, fd) in LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        hang_up(*shell, *fd);
+        let _ = hang_up(*shell, *fd);
     }
 }
 
 /// The terminal closing: SIGHUP to the program in front (a job the shell started
 /// in a group of its own) and to the shell's group (what a script started), not
 /// only the shell. A program that ignores the hang-up (`nohup`) or left the
-/// terminal (`disown`ed, a server such as tmux's or herdr's) stays.
+/// terminal (`disown`ed, a server such as tmux's or herdr's) stays. Whether the
+/// shell's session was still there to hang up on.
 #[cfg(unix)]
-fn hang_up(shell: i32, fd: i32) {
+fn hang_up(shell: i32, fd: i32) -> bool {
     // Only while the terminal still belongs to the shell's session. Once the shell
     // has ended, the system has hung up on its foreground itself and the terminal
     // has no session; the shell's number may by now be another program's.
     // SAFETY: our own descriptor, open while it is asked about.
     if shell <= 0 || fd < 0 || unsafe { libc::tcgetsid(fd) } != shell {
-        return;
+        return false;
     }
     let front = front_group(fd);
     // SAFETY: signals to process groups started on our terminal.
@@ -53,6 +54,7 @@ fn hang_up(shell: i32, fd: i32) {
         }
         libc::killpg(shell, libc::SIGHUP);
     }
+    true
 }
 
 /// A command that fails sooner than this keeps its pane, to show what went wrong.
@@ -316,7 +318,7 @@ fn run(
     pid.store(shell.unwrap_or(0), Ordering::Relaxed);
     // Kept for hanging up at the end, whoever closes the other copies first.
     #[cfg(unix)]
-    let live = shell.zip(terminal_copy(&*master)).inspect(|entry| LIVE.lock().unwrap_or_else(|e| e.into_inner()).push(*entry));
+    let live = shell.and_then(|shell| Some((shell, terminal_copy(&*master)?))).inspect(|entry| LIVE.lock().unwrap_or_else(|e| e.into_inner()).push(*entry));
     crate::log::log!("local shell started (pid {})", shell.unwrap_or(0));
     #[cfg(windows)]
     let _ = events.blocking_send(Event::Conpty);
@@ -359,14 +361,23 @@ fn run(
     }
     // The pane was closed. Hang up on the shell as a terminal window closing does.
     drop(writer);
+    // The shell itself too, unless it has ended: its number may be another's by now.
     #[cfg(unix)]
-    if let Some((shell, fd)) = live {
-        hang_up(shell, fd);
-        LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|entry| *entry != (shell, fd));
-        // SAFETY: our own copy, closed once.
-        unsafe { libc::close(fd) };
+    let session = match live {
+        Some((shell, fd)) => {
+            let session = hang_up(shell, fd);
+            LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|entry| *entry != (shell, fd));
+            // SAFETY: our own copy, closed once.
+            unsafe { libc::close(fd) };
+            session
+        }
+        None => true,
+    };
+    #[cfg(not(unix))]
+    let session = true;
+    if session {
+        let _ = killer.kill();
     }
-    let _ = killer.kill();
     // A job left in the background (`nohup server &`) may still hold the terminal,
     // and then its reader would wait forever. Take the terminal back from everyone,
     // as login and sshd do, so the reader sees the end and nothing is left behind.

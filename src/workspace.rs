@@ -663,7 +663,7 @@ impl Workspace {
     fn show_toast(&mut self, text: &str, reveal: Option<PathBuf>, time: std::time::Duration, cx: &mut Context<Self>) {
         self.toasts_shown += 1;
         let id = self.toasts_shown;
-        self.toast = Some(Toast { text: text.to_string(), id, reveal });
+        self.toast = Some(Toast { text: text.to_string(), id, reveal, brief: false });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(time).await;
             let _ = this.update(cx, |this, cx| {
@@ -713,6 +713,16 @@ impl Workspace {
             PaneEvent::Typed(typed) => {
                 if let Some(tab) = this.tabs.iter().find(|t| t.broadcast && t.root.contains(view.entity_id())) {
                     tab.mirror(view.entity_id(), typed, &this.backends, cx);
+                }
+            }
+            // Briefly: a selection is made often, and this only says it took. Not over
+            // another message (a download to show, a failure), which matters more.
+            PaneEvent::Copied => {
+                if this.config.copy_notice && this.toast.as_ref().is_none_or(|t| t.brief) {
+                    this.show_toast(&t!("toast.copied"), None, COPIED_TIME, cx);
+                    if let Some(toast) = &mut this.toast {
+                        toast.brief = true;
+                    }
                 }
             }
             PaneEvent::Activity => {
@@ -964,7 +974,9 @@ impl Workspace {
             }
             Action::Copy => {
                 let view = self.tabs[self.active].focused.clone();
-                view.update(cx, |view, cx| view.copy_selection(cx));
+                view.update(cx, |view, cx| {
+                    view.copy_selection(cx);
+                });
             }
             Action::SelectAll => {
                 let view = self.tabs[self.active].focused.clone();
@@ -1808,6 +1820,8 @@ pub enum Launch {
 /// How long a message over the panes stays; one about something that went wrong, or
 /// a finished download to look at, longer.
 const TOAST_TIME: std::time::Duration = std::time::Duration::from_secs(4);
+/// "Copied", after a selection with the mouse.
+const COPIED_TIME: std::time::Duration = std::time::Duration::from_millis(1200);
 const TOAST_LONG: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A message over the panes.
@@ -1816,6 +1830,8 @@ struct Toast {
     id: u64,
     /// A downloaded file to show in the Finder when the message is clicked.
     reveal: Option<PathBuf>,
+    /// "Copied": not to be clicked (the click goes to the terminal under it).
+    brief: bool,
 }
 
 /// How often the window in front checks whether a password is being asked for.
@@ -2039,17 +2055,20 @@ impl Render for Workspace {
                     Some(_) => t!("toast.reveal", text = toast.text),
                     None => toast.text.clone(),
                 };
+                let brief = toast.brief;
+                let message = div().id("toast");
+                let message = match brief {
+                    true => message,
+                    false => message.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(path) = &reveal {
+                            cx.reveal_path(path);
+                        }
+                        this.toast = None;
+                        cx.notify();
+                    })),
+                };
                 div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(
-                    div()
-                        .id("toast")
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(path) = &reveal {
-                                cx.reveal_path(path);
-                            }
-                            this.toast = None;
-                            cx.notify();
-                        }))
+                    message
                         .max_w(px(560.))
                         .px(px(14.))
                         .py(px(9.))

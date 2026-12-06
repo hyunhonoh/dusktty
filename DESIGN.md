@@ -257,7 +257,7 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
 |---|---|
 | 색 | `theme`, `background`, `foreground`, `cursor-color`, `cursor-text`, `selection-background`, `selection-foreground`, `palette`, `minimum-contrast`(어두운 테마만 생각한 프로그램의 흰 글자가 밝은 테마에서 사라지지 않게, 3 정도) |
 | 글꼴 | `font-family`, `font-size` |
-| 커서·마우스 | `cursor-style`, `cursor-style-blink`, `mouse-hide-while-typing`, `copy-on-select` |
+| 커서·마우스 | `cursor-style`, `cursor-style-blink`, `mouse-hide-while-typing`, `copy-on-select`(마우스로 선택해 복사되면 창 아래에 "복사됨"을 1.2초, 누를 수 없어 클릭은 터미널로 감. 다른 알림이 떠 있으면 덮지 않음), `app-notifications`(`no-clipboard-copy`면 "복사됨"을 안 띄움, Ghostty와 같음) |
 | 창 | `background-opacity`, `background-blur`, `window-padding-x`, `window-padding-y`, `window-padding-balance`, `confirm-close-surface` |
 | 셸 | `term`, `scrollback-limit-bytes`/`-lines`, `working-directory`, `command`, `shell-integration`(`none`이면 끔), `image-storage-limit` |
 | 키 | `keybind`: `text:`·`csi:`·`esc:`, `new_tab`, `new_window`, `new_split`, `goto_split`, `close_surface`, `next/previous_tab`, `goto_tab`, `increase/decrease/reset_font_size`, `toggle_command_palette`, `start_search`, `copy_to_clipboard`, `paste_from_clipboard`, `jump_to_prompt:-1`·`:1`, `unbind`, `ignore`, dusktty 전용 `toggle_broadcast_input`. 그 밖의 동작과 키 순서(`ctrl+a>c`)는 넘긴다. 사용자가 다시 정한 키는 기본 단축키에서 빠진다. |

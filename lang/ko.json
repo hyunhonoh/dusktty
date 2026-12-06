@@ -272,6 +272,7 @@
   "ssh.via": "{jumps}을(를) 거쳐 {target}에 접속합니다.",
   "ssh.wsl_unreadable": "WSL의 ~/.ssh를 읽지 못했습니다: {why}",
   "theme.save_failed": "테마를 설정 파일에 저장하지 못했습니다: {error}",
+  "toast.copied": "복사됨",
   "toast.reveal": "{text}  눌러서 파일 보기",
   "transfer.denied": "권한이 없습니다.",
   "transfer.download_failed": "받지 못했습니다: {error}",

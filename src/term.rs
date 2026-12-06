@@ -146,6 +146,8 @@ pub enum PaneEvent {
     Reconnect,
     /// Something was typed here while input goes to every pane of the tab.
     Typed(Typed),
+    /// A selection made with the mouse went to the clipboard (`copy-on-select`).
+    Copied,
 }
 
 /// What was typed in one pane, for the others of its tab while input goes to all of
@@ -974,7 +976,7 @@ impl TermView {
             return;
         }
         if is_copy(ks) {
-            self.copy_selection(cx);
+            let _ = self.copy_selection(cx);
             cx.stop_propagation();
             return;
         }
@@ -1131,18 +1133,20 @@ impl TermView {
         !matches!(result, Err(libghostty_vt::Error::Rejected))
     }
 
-    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        let Ok(Some(selection)) = self.term.selection() else { return };
+    /// The selection to the clipboard; whether there was one to copy.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Ok(Some(selection)) = self.term.selection() else { return false };
         let bytes = Formatter::new(&self.term).and_then(|mut f| {
             f.set_format(Format::Plain)?.set_unwrap(true)?.set_trim(true)?.set_selection(Some(selection))?;
             f.format_alloc(None).map(|b| b.to_vec())
         });
-        if let Ok(bytes) = bytes {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            if !text.is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
+        let Ok(bytes) = bytes else { return false };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if text.is_empty() {
+            return false;
         }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
     }
 
     /// Cmd+A: the screen and the scrollback, for Cmd+C.
@@ -1317,8 +1321,8 @@ impl TermView {
                 if event.click_count >= 2 {
                     if let Some(at) = self.selecting.take() {
                         self.select_unit(at, event.click_count == 2);
-                        if self.copy_on_select {
-                            self.copy_selection(cx);
+                        if self.copy_on_select && self.copy_selection(cx) {
+                            cx.emit(PaneEvent::Copied);
                         }
                     }
                 }
@@ -1354,8 +1358,8 @@ impl TermView {
                 self.selecting = Some(start);
                 self.select_to(end);
                 self.selecting = None;
-                if self.copy_on_select {
-                    self.copy_selection(cx);
+                if self.copy_on_select && self.copy_selection(cx) {
+                    cx.emit(PaneEvent::Copied);
                 }
             }
         }
@@ -2021,7 +2025,9 @@ impl Render for TermView {
             .bg(Hsla { a: self.opacity, ..hsla(self.background) })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
-            .on_action(cx.listener(|this, _: &actions::Copy, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &actions::Copy, _, cx| {
+                this.copy_selection(cx);
+            }))
             .on_action(cx.listener(|this, _: &actions::Paste, window, cx| this.paste(window, cx)))
             .on_action(cx.listener(|this, _: &actions::SelectAll, _, cx| this.select_all(cx)))
             .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {

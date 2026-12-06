@@ -74,6 +74,9 @@ pub struct Config {
     pub cursor_blink: bool,
     pub mouse_hide_while_typing: bool,
     pub copy_on_select: bool,
+    /// `app-notifications`: "Copied" after a selection with the mouse
+    /// (`no-clipboard-copy` turns it off, as in Ghostty).
+    pub copy_notice: bool,
     /// `clipboard-paste-protection`: ask before a paste that would run as typed
     /// (lines, with the program not taking bracketed paste).
     pub paste_protection: bool,
@@ -138,6 +141,7 @@ impl Default for Config {
             cursor_blink: true,
             mouse_hide_while_typing: false,
             copy_on_select: true,
+            copy_notice: true,
             paste_protection: true,
             image_storage_limit: 320_000_000,
             padding: Padding { left: 10.0, right: 10.0, top: 6.0, bottom: 6.0 },
@@ -669,6 +673,16 @@ fn apply(cfg: &mut Config, key: &str, value: &str) -> Result<(), String> {
                 _ => return Err(bad("copy-on-select (true/false/clipboard)")),
             }
         }
+        // Ghostty's list; only the copy notice is ours to show (config-reload etc. aren't).
+        "app-notifications" => {
+            for part in value.split(',').map(str::trim) {
+                match part {
+                    "true" | "clipboard-copy" => cfg.copy_notice = true,
+                    "false" | "no-clipboard-copy" => cfg.copy_notice = false,
+                    _ => {}
+                }
+            }
+        }
         "window-padding-x" => (cfg.padding.left, cfg.padding.right) = pair(key)?,
         "window-padding-y" => (cfg.padding.top, cfg.padding.bottom) = pair(key)?,
         "window-padding-balance" => cfg.padding_balance = flag(key)?,
@@ -933,6 +947,9 @@ mod tests {
         assert!(cfg.background_blur && cfg.padding_balance && cfg.mouse_hide_while_typing && cfg.copy_on_select);
         assert!(!cfg.cursor_blink);
         assert_eq!(cfg.confirm_close, ConfirmClose::Never);
+        assert!(cfg.copy_notice);
+        let (quiet, problems) = parse("app-notifications = no-config-reload,no-clipboard-copy\n", bundled);
+        assert!(problems.is_empty() && !quiet.copy_notice, "{problems:?}");
         assert_eq!(cfg.keybinds.len(), 3);
         assert_eq!(cfg.palette.len(), 16);
     }

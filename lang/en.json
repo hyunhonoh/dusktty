@@ -272,6 +272,7 @@
   "ssh.via": "Connecting to {target} through {jumps}.",
   "ssh.wsl_unreadable": "Couldn't read WSL's ~/.ssh: {why}",
   "theme.save_failed": "Couldn't save the theme to the config file: {error}",
+  "toast.copied": "Copied",
   "toast.reveal": "{text}  Click to show the file",
   "transfer.denied": "Permission denied.",
   "transfer.download_failed": "Download failed: {error}",
