@@ -18,6 +18,43 @@ use tokio::sync::mpsc;
 use crate::backend::{Cmd, Event, Size};
 use crate::lang::t;
 
+/// Every local shell running: its process and a copy of its terminal, to hang up
+/// on when dusktty quits (the threads that would do it on a pane's close don't get
+/// to run then).
+#[cfg(unix)]
+static LIVE: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::new());
+
+/// Hangs up on every shell, as closing each pane does. For quitting.
+pub fn hang_up_all() {
+    #[cfg(unix)]
+    for (shell, fd) in LIVE.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        hang_up(*shell, *fd);
+    }
+}
+
+/// The terminal closing: SIGHUP to the program in front (a job the shell started
+/// in a group of its own) and to the shell's group (what a script started), not
+/// only the shell. A program that ignores the hang-up (`nohup`) or left the
+/// terminal (`disown`ed, a server such as tmux's or herdr's) stays.
+#[cfg(unix)]
+fn hang_up(shell: i32, fd: i32) {
+    // Only while the terminal still belongs to the shell's session. Once the shell
+    // has ended, the system has hung up on its foreground itself and the terminal
+    // has no session; the shell's number may by now be another program's.
+    // SAFETY: our own descriptor, open while it is asked about.
+    if shell <= 0 || fd < 0 || unsafe { libc::tcgetsid(fd) } != shell {
+        return;
+    }
+    let front = front_group(fd);
+    // SAFETY: signals to process groups started on our terminal.
+    unsafe {
+        if front > 0 && front != shell {
+            libc::killpg(front, libc::SIGHUP);
+        }
+        libc::killpg(shell, libc::SIGHUP);
+    }
+}
+
 /// A command that fails sooner than this keeps its pane, to show what went wrong.
 const BRIEF: Duration = Duration::from_secs(5);
 
@@ -277,6 +314,9 @@ fn run(
     let front = terminal_copy(&*master);
     let shell = child.process_id().map(|pid| pid as i32);
     pid.store(shell.unwrap_or(0), Ordering::Relaxed);
+    // Kept for hanging up at the end, whoever closes the other copies first.
+    #[cfg(unix)]
+    let live = shell.zip(terminal_copy(&*master)).inspect(|entry| LIVE.lock().unwrap_or_else(|e| e.into_inner()).push(*entry));
     crate::log::log!("local shell started (pid {})", shell.unwrap_or(0));
     #[cfg(windows)]
     let _ = events.blocking_send(Event::Conpty);
@@ -319,6 +359,13 @@ fn run(
     }
     // The pane was closed. Hang up on the shell as a terminal window closing does.
     drop(writer);
+    #[cfg(unix)]
+    if let Some((shell, fd)) = live {
+        hang_up(shell, fd);
+        LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|entry| *entry != (shell, fd));
+        // SAFETY: our own copy, closed once.
+        unsafe { libc::close(fd) };
+    }
     let _ = killer.kill();
     // A job left in the background (`nohup server &`) may still hold the terminal,
     // and then its reader would wait forever. Take the terminal back from everyone,

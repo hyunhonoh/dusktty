@@ -116,6 +116,9 @@ fn main() {
             if !QUITTING.load(Ordering::Relaxed) {
                 save_session(cx);
             }
+            // However it quits, what runs in the panes is hung up on, as when they
+            // close one by one.
+            pty::hang_up_all();
             async {}
         })
         .detach();
