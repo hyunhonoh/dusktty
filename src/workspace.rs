@@ -348,6 +348,8 @@ pub enum Action {
     ReloadSettings,
     OpenConfigFile,
     ClearScreen,
+    /// Mouse reports, key modes and the alternate screen a dead program left on, off.
+    ResetTerminal,
     /// The next pane in the tab (`true`) or the one before, Cmd+] / Cmd+[.
     CyclePane(bool),
     SaveLayout,
@@ -1069,6 +1071,10 @@ impl Workspace {
                 let view = self.tabs[self.active].focused.clone();
                 return view.update(cx, |view, cx| view.clear_screen(cx));
             }
+            Action::ResetTerminal => {
+                let view = self.tabs[self.active].focused.clone();
+                return view.update(cx, |view, cx| view.reset_modes(cx));
+            }
             Action::CyclePane(forward) => {
                 let tab = &mut self.tabs[self.active];
                 let mut panes = Vec::new();
@@ -1775,6 +1781,7 @@ fn commands() -> Vec<Command> {
         c(t!("cmd.theme"), "theme color scheme 색", "", Action::ChooseTheme),
         c(t!("cmd.font"), "font family typeface 폰트", "", Action::ChooseFont),
         c(t!("cmd.clear"), "clear screen scrollback", keys("⌘K", "Ctrl+Shift+K"), Action::ClearScreen),
+        c(t!("cmd.reset"), "reset terminal modes mouse 리셋 초기화 마우스", "", Action::ResetTerminal),
         c(t!("cmd.select_all"), "select all", keys("⌘A", "Ctrl+Shift+A"), Action::SelectAll),
         c(t!("cmd.zoom_split"), "zoom split pane maximize 확대", keys("⌘⇧↩", "Ctrl+Shift+Enter"), Action::ToggleSplitZoom),
         c(t!("cmd.full_screen"), "full screen fullscreen", keys("⌃⌘F", "F11"), Action::ToggleFullScreen),
@@ -2035,6 +2042,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::SelectAll, window, cx| this.run_action(Action::SelectAll, window, cx)))
             .on_action(cx.listener(|this, _: &actions::ToggleFullScreen, window, cx| this.run_action(Action::ToggleFullScreen, window, cx)))
             .on_action(cx.listener(|this, _: &actions::ToggleSplitZoom, window, cx| this.run_action(Action::ToggleSplitZoom, window, cx)))
+            .on_action(cx.listener(|this, _: &actions::ResetTerminal, window, cx| this.run_action(Action::ResetTerminal, window, cx)))
             .on_action(cx.listener(|this, _: &actions::ToggleBroadcast, window, cx| this.run_action(Action::ToggleBroadcast, window, cx)))
             .on_action(cx.listener(|this, _: &actions::PrevPrompt, window, cx| this.run_action(Action::JumpToPrompt(-1), window, cx)))
             .on_action(cx.listener(|this, _: &actions::NextPrompt, window, cx| this.run_action(Action::JumpToPrompt(1), window, cx)))

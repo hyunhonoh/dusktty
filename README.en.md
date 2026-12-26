@@ -28,6 +28,7 @@
 - **Built-in SSH**: `~/.ssh/config`, jump hosts, tunnels (from the config, or on the spot with "Forward a Port" in the palette). More tabs and splits over one connection; files dropped on a pane go to the server, and the palette downloads. Old servers (DSA keys, SHA-1, CBC) work too.
 - **Type into all panes**: press ⌘⌥I and what you type in one pane goes to every pane of the tab (the same command on several servers). While on, a server's sudo password goes to every pane too, and shows as plain text where none was asked for.
 - **Jump by prompt**: ⌘↑/⌘↓ moves the scrollback to the previous or next prompt. Automatic when your login shell on macOS is zsh (shell integration; `shell-integration = none` turns it off). In SSH and Windows panes it works when the shell sends OSC 133 marks, otherwise it scrolls a page.
+- **Reset terminal**: mouse reports and key modes left on by a program that died are turned off on their own; if any stay, "Reset Terminal" in the Edit menu or the palette does it (the scrollback stays).
 - **Pictures**: images sent with the Kitty graphics protocol are drawn in the pane (`kitten icat`, yazi previews, over SSH too; not in Windows cmd or PowerShell panes).
 - **Command line**: `-e command`, `--key=value`, and PuTTY-style addresses `[-l user] [-pw password] [-P port] [user@]host` (the password stays in memory).
 - **Small things**: English input at start, secure keyboard entry while a password is asked for (Mac), a check before risky multi-line pastes, ⌘-click links (Ctrl+click on Windows).

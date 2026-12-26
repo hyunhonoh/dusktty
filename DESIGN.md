@@ -137,6 +137,10 @@ Event: Output(bytes) | Notice(text) | Prompt(text, echo, reply) | Exited | Close
   확인하고, 1초 동안 다른 이동 보고는 버린다(누름·끌기·휠은 그대로 보내고 확인을 그만둔다). 그 보고가 커서 앞에 글자로
   찍히면 그만큼 백스페이스(DEL)로 지운다(줄 편집 없는 셸이 `^[[<…`로 보여 주면 그 세 글자도). 1초 안에 답이 없으면
   살아 있는 프로그램(tmux 칸 안에서 끝난 ssh)으로 보고 다시 보내기 시작한다. 이 줄만 보고 끄지는 않는다.
+- **손으로 되돌리기**: 위 두 방법이 놓쳤을 때 편집 메뉴·팔레트의 "터미널 상태 되돌리기"로 같은 모드를 끄고 대체 화면에서도 나온다.
+  이때 커서가 있던 줄(프롬프트와 치던 글자)을 보통 화면의 새 줄에 옮겨 적는다. 셸에는 아무것도 보내지 않고 스크롤백도 그대로다.
+  살아 있는 전체 화면 프로그램에 쓰면 그 프로그램의 마우스·키가 어긋난다. 끊김이 의심될 때 칸에 버튼을 띄우는 방식은
+  tmux 안에서 ssh를 정상 종료해도 뜨므로 쓰지 않는다.
 - **현재 폴더**: 셸 통합 없이 맥의 `proc_pidinfo(PROC_PIDVNODEPATHINFO)`로 셸 프로세스의 현재 폴더를
   읽는다. 새 분할과 배치 저장에 쓴다. 읽을 수 없을 때만 OSC 7을 쓴다. 셸은 OSC 7을 프롬프트 때만
   보내서, `cd 폴더; 긴 명령`을 실행하는 동안에는 옛 폴더를 가리키기 때문이다.
@@ -158,6 +162,7 @@ Ghostty 기본 단축키를 따른다. 손에 익은 것이 그대로 통하게 
 | 원격 접속 / 배치 열기 | `Cmd+Shift+O` / `Cmd+Shift+L` |
 | 검색 | `Cmd+F` (↑·Enter는 위쪽 이전 결과, ↓·Shift+Enter는 아래쪽) |
 | 화면 지우기 | `Cmd+K` (화면과 스크롤백, 셸에 Ctrl+L) |
+| 터미널 상태 되돌리기 | 기본 키 없음(편집 메뉴·팔레트, `keybind`의 `reset`) |
 | 설정 | `Cmd+,` |
 | 글꼴 크기 | `Cmd+=` `Cmd+-` `Cmd+0` (설정이 바뀌어도 유지) |
 | 숨기기 / 최소화 | `Cmd+H` `Opt+Cmd+H` / `Cmd+M` |
@@ -271,7 +276,7 @@ GPUI의 `EntityInputHandler`로 IME(한글 조합)를 받는다. 터미널 칸�
 | 커서·마우스 | `cursor-style`, `cursor-style-blink`, `mouse-hide-while-typing`, `copy-on-select`(마우스로 선택해 복사되면 창 아래에 "복사됨"을 1.2초, 누를 수 없어 클릭은 터미널로 감. 다른 알림이 떠 있으면 덮지 않음), `app-notifications`(`no-clipboard-copy`면 "복사됨"을 안 띄움, Ghostty와 같음) |
 | 창 | `background-opacity`, `background-blur`, `window-padding-x`, `window-padding-y`, `window-padding-balance`, `confirm-close-surface` |
 | 셸 | `term`, `scrollback-limit-bytes`/`-lines`, `working-directory`, `command`, `shell-integration`(`none`이면 끔), `image-storage-limit` |
-| 키 | `keybind`: `text:`·`csi:`·`esc:`, `new_tab`, `new_window`, `new_split`, `goto_split`, `close_surface`, `next/previous_tab`, `goto_tab`, `increase/decrease/reset_font_size`, `toggle_command_palette`, `start_search`, `copy_to_clipboard`, `paste_from_clipboard`, `jump_to_prompt:-1`·`:1`, `unbind`, `ignore`, dusktty 전용 `toggle_broadcast_input`. 그 밖의 동작과 키 순서(`ctrl+a>c`)는 넘긴다. 사용자가 다시 정한 키는 기본 단축키에서 빠진다. |
+| 키 | `keybind`: `text:`·`csi:`·`esc:`, `new_tab`, `new_window`, `new_split`, `goto_split`, `close_surface`, `next/previous_tab`, `goto_tab`, `increase/decrease/reset_font_size`, `reset`, `toggle_command_palette`, `start_search`, `copy_to_clipboard`, `paste_from_clipboard`, `jump_to_prompt:-1`·`:1`, `unbind`, `ignore`, dusktty 전용 `toggle_broadcast_input`. 그 밖의 동작과 키 순서(`ctrl+a>c`)는 넘긴다. 사용자가 다시 정한 키는 기본 단축키에서 빠진다. |
 
 **테마**
 

@@ -115,6 +115,17 @@ impl Load {
 const PROGRAM_LEFTOVERS_OFF: &str = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\
     \x1b[?1004l\x1b[?2026l\x1b[?25h\x1b[?1l\x1b>\x1b[=0;1u";
 
+/// What resetting the terminal by hand writes into it. Off the alternate screen, the
+/// line the shell was on (its prompt and what is typed) comes along, on a line of its
+/// own: the shell goes on editing it there.
+fn reset_text(term: &Terminal) -> String {
+    if term.active_screen().ok() != Some(Screen::Alternate) {
+        return PROGRAM_LEFTOVERS_OFF.to_string();
+    }
+    let line = text_before_cursor(term, usize::MAX);
+    format!("\x1b[?1049l{PROGRAM_LEFTOVERS_OFF}\x1b[0m\r\n{line}")
+}
+
 fn output_len(event: &Event) -> usize {
     match event {
         Event::Output(bytes) => bytes.len(),
@@ -892,6 +903,22 @@ impl TermView {
         }
         self.show("\x1b[H\x1b[2J\x1b[3J");
         let _ = self.cmds.send(Cmd::Input(vec![0x0c]));
+        cx.notify();
+        true
+    }
+
+    /// Turns off by hand what a dead program left on, for when nothing noticed it die.
+    /// Nothing is sent to the shell and the scrollback stays. `false` when no shell is
+    /// running here.
+    pub fn reset_modes(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.mode, Mode::Session) {
+            return false;
+        }
+        crate::log::log!("terminal modes reset by hand");
+        let text = reset_text(&self.term);
+        self.show(&text);
+        self.mouse_echo.reset();
+        self.mouse_forwarded = false;
         cx.notify();
         true
     }
@@ -2499,6 +2526,28 @@ mod tests {
         // Plain text is left to the IME path.
         assert_eq!(k("a", false, false, false), None);
         assert_eq!(k("space", false, false, false), None);
+    }
+
+    #[test]
+    fn resetting_by_hand_turns_leftovers_off() {
+        let mut term = Terminal::new(40, 5).unwrap();
+        term.vt_write(b"% ssh node1");
+        // A full-screen program that died, and the prompt drawn over it.
+        term.vt_write(b"\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[>1u\x1b[?25l\x1b[3;1H~ \xed\x95\x9c ssh ");
+        let text = reset_text(&term);
+        term.vt_write(text.as_bytes());
+        assert_eq!(term.active_screen().unwrap(), Screen::Primary);
+        assert!(!term.is_mouse_tracking().unwrap());
+        assert!(term.is_cursor_visible().unwrap());
+        assert!(term.kitty_keyboard_flags().unwrap().is_empty());
+        assert_eq!(text_before_cursor(&term, 40), "~ 한 ssh ");
+        assert_eq!(term.cursor_y().unwrap(), 1);
+        // On the normal screen the cursor stays where it is.
+        term.vt_write(b"\x1b[?1000h");
+        let text = reset_text(&term);
+        term.vt_write(text.as_bytes());
+        assert!(!term.is_mouse_tracking().unwrap());
+        assert_eq!(text_before_cursor(&term, 40), "~ 한 ssh ");
     }
 
     #[test]

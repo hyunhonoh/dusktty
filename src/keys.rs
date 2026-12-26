@@ -166,6 +166,7 @@ fn parse_action(action: &str) -> Result<Option<KeyAction>, String> {
             _ => Ok(None),
         },
         "clear_screen" => run(Action::ClearScreen),
+        "reset" => run(Action::ResetTerminal),
         "reload_config" => run(Action::ReloadSettings),
         "open_config" => run(Action::OpenConfigFile),
         "next_tab" => run(Action::NextTab),
