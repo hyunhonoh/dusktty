@@ -113,17 +113,32 @@ impl Load {
 /// shell gets mouse reports as text (`49M35;50M`) and keys it can't read.
 /// Bracketed paste is left alone: the shell turns that on for itself.
 const PROGRAM_LEFTOVERS_OFF: &str = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\
-    \x1b[?1004l\x1b[?2026l\x1b[?25h\x1b[?1l\x1b>\x1b[=0;1u";
+    \x1b[?1004l\x1b[?2026l\x1b[?25h\x1b[?1l\x1b>\x1b[=0;1u\x1b[>4;0m";
 
-/// What resetting the terminal by hand writes into it. Off the alternate screen, the
-/// line the shell was on (its prompt and what is typed) comes along, on a line of its
-/// own: the shell goes on editing it there.
-fn reset_text(term: &Terminal) -> String {
-    if term.active_screen().ok() != Some(Screen::Alternate) {
-        return PROGRAM_LEFTOVERS_OFF.to_string();
+/// What a full-screen program that died also leaves, once it is known that one did:
+/// a scroll region that keeps the shell in part of the screen (tmux), origin mode,
+/// margins, insert mode, no line wrap, line-drawing characters. Not at every
+/// program's end: `tput rmam` is meant to last. The cursor stays where it is, though
+/// resetting the region sends it to the top.
+fn screen_leftovers_off(term: &Terminal) -> String {
+    let (x, y) = (term.cursor_x().unwrap_or(0) + 1, term.cursor_y().unwrap_or(0) + 1);
+    format!("\x1b[?6l\x1b[?69l\x1b[r\x1b[4l\x1b[?7h\x1b(B\x0f\x1b[{y};{x}H")
+}
+
+/// Resets the terminal by hand. Off the alternate screen, the line the shell was on
+/// (its prompt and what is typed) comes along, on a line of its own: the shell goes on
+/// editing it there.
+fn reset_by_hand(term: &mut Terminal) {
+    let line = (term.active_screen().ok() == Some(Screen::Alternate)).then(|| text_before_cursor(term, usize::MAX));
+    if line.is_some() {
+        term.vt_write(b"\x1b[?1049l");
     }
-    let line = text_before_cursor(term, usize::MAX);
-    format!("\x1b[?1049l{PROGRAM_LEFTOVERS_OFF}\x1b[0m\r\n{line}")
+    term.vt_write(PROGRAM_LEFTOVERS_OFF.as_bytes());
+    let screen = screen_leftovers_off(term);
+    term.vt_write(screen.as_bytes());
+    if let Some(line) = line {
+        term.vt_write(format!("\x1b[0m\r\n{line}").as_bytes());
+    }
 }
 
 fn output_len(event: &Event) -> usize {
@@ -765,13 +780,18 @@ impl TermView {
         // normal screen it would throw the cursor to the top (between the commands
         // of `a; b`, the shell is in front for a moment).
         let alternate = self.term.active_screen().ok() == Some(Screen::Alternate);
-        if alternate || self.term.is_mouse_tracking().unwrap_or(false) {
+        let died = alternate || self.term.is_mouse_tracking().unwrap_or(false);
+        if died {
             crate::log::log!("a program ended leaving the alternate screen or mouse reports on: turned off");
         }
         if alternate {
             self.show("\x1b[?1049l");
         }
         self.show(PROGRAM_LEFTOVERS_OFF);
+        if died {
+            let screen = screen_leftovers_off(&self.term);
+            self.show(&screen);
+        }
     }
 
     /// Turns the mouse off when what comes back shows a shell is getting it: a program
@@ -787,6 +807,8 @@ impl TermView {
         let Some(echoed) = self.mouse_echo.output(bytes, Instant::now(), before_cursor) else { return };
         crate::log::log!("mouse reports came back as text: mouse reports turned off");
         self.show(PROGRAM_LEFTOVERS_OFF);
+        let screen = screen_leftovers_off(&self.term);
+        self.show(&screen);
         if echoed.erase > 0 {
             let _ = self.cmds.send(Cmd::Input(vec![0x7f; echoed.erase]));
         }
@@ -915,8 +937,8 @@ impl TermView {
             return false;
         }
         crate::log::log!("terminal modes reset by hand");
-        let text = reset_text(&self.term);
-        self.show(&text);
+        reset_by_hand(&mut self.term);
+        self.replies.borrow_mut().clear();
         self.mouse_echo.reset();
         self.mouse_forwarded = false;
         cx.notify();
@@ -1645,7 +1667,6 @@ struct Link {
     cells: Vec<(u16, u16, u16)>,
 }
 
-/// The address a program attached to a cell with OSC 8, if any.
 /// Up to `n` characters just left of the cursor on its row, one per cell (blank cells
 /// as spaces), for telling a shell's echo from text a program put elsewhere.
 fn text_before_cursor(term: &Terminal, n: usize) -> String {
@@ -1664,6 +1685,7 @@ fn text_before_cursor(term: &Terminal, n: usize) -> String {
     chars.iter().rev().collect()
 }
 
+/// The address a program attached to a cell with OSC 8, if any.
 fn hyperlink(r: &GridRef) -> Option<String> {
     if !r.cell().and_then(|c| c.has_hyperlink()).unwrap_or(false) {
         return None;
@@ -2533,19 +2555,26 @@ mod tests {
         let mut term = Terminal::new(40, 5).unwrap();
         term.vt_write(b"% ssh node1");
         // A full-screen program that died, and the prompt drawn over it.
-        term.vt_write(b"\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[>1u\x1b[?25l\x1b[3;1H~ \xed\x95\x9c ssh ");
-        let text = reset_text(&term);
-        term.vt_write(text.as_bytes());
+        term.vt_write(b"\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[>1u\x1b[>4;2m\x1b[?25l\x1b[1;2r\x1b[3;1H~ \xed\x95\x9c ssh ");
+        reset_by_hand(&mut term);
         assert_eq!(term.active_screen().unwrap(), Screen::Primary);
         assert!(!term.is_mouse_tracking().unwrap());
         assert!(term.is_cursor_visible().unwrap());
         assert!(term.kitty_keyboard_flags().unwrap().is_empty());
         assert_eq!(text_before_cursor(&term, 40), "~ 한 ssh ");
         assert_eq!(term.cursor_y().unwrap(), 1);
+        // Ctrl+C is Ctrl+C again, and the shell has the whole screen.
+        let (mut encoder, mut event) = (key::Encoder::new().unwrap(), key::Event::new().unwrap());
+        assert_eq!(key_bytes(&term, &mut encoder, &mut event, &keystroke("c", true, false, false), false), Some(vec![3]));
+        let mut whole = Terminal::new(40, 5).unwrap();
+        whole.vt_write(b"\x1b[1;2r\x1b[?6h\x1b[?7l\x1b(0\x1b[4h\x1b[2;3H");
+        reset_by_hand(&mut whole);
+        assert_eq!((whole.cursor_x().unwrap(), whole.cursor_y().unwrap()), (2, 1));
+        whole.vt_write(b"\r\n\r\n\r\nabcq");
+        assert_eq!((whole.cursor_y().unwrap(), text_before_cursor(&whole, 40)), (4, "abcq".into()));
         // On the normal screen the cursor stays where it is.
         term.vt_write(b"\x1b[?1000h");
-        let text = reset_text(&term);
-        term.vt_write(text.as_bytes());
+        reset_by_hand(&mut term);
         assert!(!term.is_mouse_tracking().unwrap());
         assert_eq!(text_before_cursor(&term, 40), "~ 한 ssh ");
     }
