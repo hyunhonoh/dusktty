@@ -28,13 +28,14 @@ dusktty는 맥 우선, Windows 미리보기를 지원하는 터미널이다. 터
 - 검사: `cargo test`, `cargo clippy --all-targets`(경고 없이 유지). `cargo fmt`는 쓰지 않는다(지금 코드가 rustfmt 형식이 아니라서 전체가 바뀐다).
 - 맥에서 Windows 컴파일만 확인하기:
   `DOCS_RS=1 CC_x86_64_pc_windows_msvc=<zig cc 래퍼> AR_x86_64_pc_windows_msvc=<zig lib 래퍼> cargo check --target x86_64-pc-windows-msvc`
-  - `DOCS_RS=1`은 libghostty 네이티브 빌드를 건너뛰게 한다. 래퍼는 `zig cc -target x86_64-windows-msvc "$@"`, `zig lib "$@"`.
+  - `DOCS_RS=1`은 libghostty 네이티브 빌드를 건너뛰게 한다. 래퍼는 cargo가 넘기는 `--target=…` 인자를 빼고 `zig cc -target x86_64-windows-gnu …`를 부르는 것(헤더는 zig의 mingw 것을 쓴다. `windows-msvc`로 하면 `windows.h`를 못 찾는다)과 `zig lib "$@"`.
   - debug check만 의미가 있다(release에서는 DOCS_RS 때문에 셰이더 파일이 없어 실패한다).
 
 ## 시험할 때 규칙
 
 - 사용자의 실제 설정·세션을 건드리지 않는다. 시험 실행은 격리한 `HOME`, `XDG_CONFIG_HOME`으로 한다
-  (세션은 `~/.config/dusktty/session.json`, 설정은 `~/.config/dusktty/config`).
+  (설정은 `~/.config/dusktty/config`, 세션은 맥 `~/Library/Application Support/dusktty/session.json`이라 HOME을 바꾸면 함께 격리된다.
+  Windows는 `%LOCALAPPDATA%\dusktty\session.json`이라 `LOCALAPPDATA`도 따로 지정한다).
 - herdr가 관련된 시험은 `HERDR_*` 환경 변수를 **모두** 지운다. 특히 `HERDR_SOCKET_PATH`가 남아 있으면 HOME을 바꿔도
   사용자의 실제 herdr 서버에 붙는다(실제로 서버를 멈춰 모든 칸이 죽은 사고가 있었다). 사용자의 herdr 서버에 붙거나 멈추지 않는다.
 - 화면 캡처는 시험으로 띄운 프로세스(PID)의 창만 한다. 사용자가 쓰고 있는 dusktty 창을 캡처하거나 읽지 않는다.
