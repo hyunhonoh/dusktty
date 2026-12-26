@@ -771,7 +771,9 @@ impl TermView {
             self.mouse_echo.reset();
             return;
         }
-        let Some(echoed) = self.mouse_echo.output(bytes, Instant::now()) else { return };
+        let term = &self.term;
+        let before_cursor = |n: usize| text_before_cursor(term, n);
+        let Some(echoed) = self.mouse_echo.output(bytes, Instant::now(), before_cursor) else { return };
         crate::log::log!("mouse reports came back as text: mouse reports turned off");
         self.show(PROGRAM_LEFTOVERS_OFF);
         if echoed.erase > 0 {
@@ -1300,13 +1302,14 @@ impl TermView {
     ) {
         let (Some(grid), Some(cell)) = (self.grid, self.grid_point(position)) else { return };
         let now = Instant::now();
-        if matches!(action, mouse::Action::Motion) && !self.mouse_echo.motion_allowed(now) {
+        let motion = matches!(action, mouse::Action::Motion) && !any_pressed;
+        if !self.mouse_echo.allowed(motion, now) {
             return;
         }
         self.mouse_event.set_action(action).set_button(button).set_mods(mods_of(modifiers));
         let out = encode_mouse(&self.term, &mut self.mouse_encoder, &mut self.mouse_event, cell, &grid, any_pressed);
         if !out.is_empty() {
-            self.mouse_echo.sent(&out, now);
+            self.mouse_echo.sent(&out, motion, now);
             let _ = self.cmds.send(Cmd::Input(out));
         }
     }
@@ -1616,6 +1619,24 @@ struct Link {
 }
 
 /// The address a program attached to a cell with OSC 8, if any.
+/// Up to `n` characters just left of the cursor on its row, one per cell (blank cells
+/// as spaces), for telling a shell's echo from text a program put elsewhere.
+fn text_before_cursor(term: &Terminal, n: usize) -> String {
+    let (Ok(mut x), Ok(y)) = (term.cursor_x(), term.cursor_y()) else { return String::new() };
+    let mut chars = Vec::new();
+    while x > 0 && chars.len() < n {
+        x -= 1;
+        let Ok(r) = term.grid_ref(GridPoint::Active(Coordinate { x, y: u32::from(y) })) else { break };
+        if matches!(r.cell().and_then(|c| c.wide()), Ok(CellWide::SpacerTail | CellWide::SpacerHead)) {
+            continue;
+        }
+        let mut buf = ['\0'; 4];
+        let k = r.graphemes(&mut buf).unwrap_or(0);
+        chars.push(if k == 0 { ' ' } else { buf[0] });
+    }
+    chars.iter().rev().collect()
+}
+
 fn hyperlink(r: &GridRef) -> Option<String> {
     if !r.cell().and_then(|c| c.has_hyperlink()).unwrap_or(false) {
         return None;
@@ -2513,5 +2534,28 @@ mod tests {
 
         event.set_action(mouse::Action::Press).set_button(Some(mouse::Button::Four));
         assert_eq!(encode_mouse(&term, &mut encoder, &mut event, Coordinate { x: 0, y: 0 }, &g, false), b"\x1b[<64;1;1M");
+    }
+
+    #[test]
+    fn a_shell_echo_is_told_from_text_elsewhere() {
+        use crate::echo::{Echoed, MouseEcho};
+        let now = Instant::now();
+        let mut term = Terminal::new(40, 5).unwrap();
+        term.vt_write(b"\x1b[?1003h\x1b[?1006h% ");
+        let mut echo = MouseEcho::default();
+        echo.sent(b"\x1b[<35;10;3M", true, now);
+        let mut feed = |term: &mut Terminal, bytes: &[u8]| {
+            term.vt_write(bytes);
+            echo.output(bytes, now, |n| text_before_cursor(term, n))
+        };
+        // A program draws it away from the cursor (and the cursor goes back): left alone.
+        assert_eq!(feed(&mut term, b"\x1b7\x1b[4;1H35;10;3M\x1b8"), None);
+        assert_eq!(text_before_cursor(&term, 80), "% ");
+        // The shell types it out where the cursor is.
+        assert_eq!(feed(&mut term, b"35;10;3M"), Some(Echoed { erase: 0 }));
+        // Wide characters take one place each.
+        term.vt_write("\r\n한글 ab".as_bytes());
+        assert_eq!(text_before_cursor(&term, 80), "한글 ab");
+        assert_eq!(text_before_cursor(&term, 2), "ab");
     }
 }

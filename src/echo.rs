@@ -1,7 +1,10 @@
 //! Mouse reports nobody reads. A program that dies behind another one (an ssh inside
 //! an ssh, a container's shell) leaves the mouse on, and the pty can't tell: the
 //! outer ssh is still in front. The screen can: a shell shows a report it was sent
-//! as text (`35;40;35M`), which a program that takes the mouse never does.
+//! as text (`35;40;35M`), which a program that takes the mouse never does. It is
+//! taken for an echo only when it came after the report was sent and sits just left
+//! of the cursor, where a shell's echo ends: a program drawing those characters
+//! somewhere on its screen (a diff of this file, say) doesn't count.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -19,7 +22,7 @@ const TAIL: usize = 512;
 enum Suspicion {
     #[default]
     None,
-    /// ssh said its connection ended: the next motion is sent alone.
+    /// ssh said its connection ended: the next motion (no button held) is sent alone.
     Ended,
     /// It was sent then; other motions wait for what comes of it.
     Probing(Instant),
@@ -42,9 +45,16 @@ pub struct Echoed {
     pub erase: usize,
 }
 
+struct Sent {
+    text: String,
+    at: Instant,
+    /// How much of `tail` was there already: only what comes after counts.
+    mark: usize,
+}
+
 #[derive(Default)]
 pub struct MouseEcho {
-    sent: VecDeque<(String, Instant)>,
+    sent: VecDeque<Sent>,
     /// The latest output as it reads: no escape sequences, backspaces applied.
     tail: String,
     escape: Escape,
@@ -52,11 +62,16 @@ pub struct MouseEcho {
 }
 
 impl MouseEcho {
-    /// Whether a motion report may be sent now.
-    pub fn motion_allowed(&mut self, now: Instant) -> bool {
+    /// Whether a report may be sent now. `motion` is a move with no button held;
+    /// anything else (a press, a drag, the wheel) ends the check and goes through.
+    pub fn allowed(&mut self, motion: bool, now: Instant) -> bool {
         match self.suspicion {
-            Suspicion::Probing(since) if now.duration_since(since) < PROBE => false,
+            Suspicion::Probing(since) if motion && now.duration_since(since) < PROBE => false,
             Suspicion::Probing(_) => {
+                self.suspicion = Suspicion::None;
+                true
+            }
+            Suspicion::Ended if !motion => {
                 self.suspicion = Suspicion::None;
                 true
             }
@@ -65,32 +80,47 @@ impl MouseEcho {
     }
 
     /// A mouse report goes to the program. Only the SGR form is text a shell shows.
-    pub fn sent(&mut self, report: &[u8], now: Instant) {
+    pub fn sent(&mut self, report: &[u8], motion: bool, now: Instant) {
         let Some(text) = report.strip_prefix(b"\x1b[<").and_then(|r| std::str::from_utf8(r).ok()) else { return };
-        if matches!(self.suspicion, Suspicion::Ended) {
+        if motion && matches!(self.suspicion, Suspicion::Ended) {
             self.suspicion = Suspicion::Probing(now);
             self.sent.clear();
         }
         if self.sent.len() == REPORTS {
             self.sent.pop_front();
         }
-        self.sent.push_back((text.to_string(), now));
+        self.sent.push_back(Sent { text: text.to_string(), at: now, mark: self.tail.len() });
     }
 
-    /// Output arrived while the mouse is on.
-    pub fn output(&mut self, bytes: &[u8], now: Instant) -> Option<Echoed> {
+    /// Output arrived while the mouse is on. `before_cursor(n)` gives up to `n`
+    /// characters of the screen just left of the cursor, on its row.
+    pub fn output(&mut self, bytes: &[u8], now: Instant, before_cursor: impl Fn(usize) -> String) -> Option<Echoed> {
         for &b in bytes {
             self.byte(b);
         }
-        while self.sent.front().is_some_and(|(_, at)| now.duration_since(*at) > ECHO_WITHIN) {
+        while self.sent.front().is_some_and(|s| now.duration_since(s.at) > ECHO_WITHIN) {
             self.sent.pop_front();
         }
-        if !self.sent.iter().any(|(text, _)| self.tail.contains(text.as_str())) {
+        // In the middle of a sequence: turning modes off now would cut into it.
+        if !matches!(self.escape, Escape::None) {
             return None;
         }
-        // Erase only what is known to be there: the one report, last on the line.
+        let tail = &self.tail;
+        let seen = |s: &Sent| tail.get(s.mark.min(tail.len())..).is_some_and(|after| after.contains(s.text.as_str()));
+        if !self.sent.iter().any(seen) {
+            return None;
+        }
+        // Where a shell's echo ends: at the cursor, not inside a longer number. A
+        // shell without line editing shows the whole report (`^[[<35;40;35M`).
+        let shown = before_cursor(TAIL);
+        let at_cursor = |text: &str| {
+            shown.strip_suffix(text).is_some_and(|before| !before.ends_with(|c: char| c.is_ascii_digit()))
+        };
+        let echoed = self.sent.iter().filter(|s| seen(s)).find(|s| at_cursor(&s.text))?;
+        // Erase only what is known to be there: the one report sent to check.
         let erase = match (&self.suspicion, self.sent.len()) {
-            (Suspicion::Probing(_), 1) if self.tail.ends_with(self.sent[0].0.as_str()) => self.sent[0].0.len(),
+            (Suspicion::Probing(_), 1) if shown.ends_with(&format!("^[[<{}", echoed.text)) => echoed.text.len() + 3,
+            (Suspicion::Probing(_), 1) => echoed.text.len(),
             _ => 0,
         };
         *self = MouseEcho::default();
@@ -118,16 +148,20 @@ impl MouseEcho {
             (Escape::Text, _) => {}
             (Escape::None, 0x08) => {
                 self.tail.pop();
+                let len = self.tail.len();
+                self.sent.iter_mut().for_each(|s| s.mark = s.mark.min(len));
             }
             (Escape::None, b'\n') => {
                 if ssh_ended(&self.tail) {
                     self.suspicion = Suspicion::Ended;
                 }
                 self.tail.clear();
+                self.sent.iter_mut().for_each(|s| s.mark = 0);
             }
             (Escape::None, 0x20..=0x7e) => {
                 if self.tail.len() >= TAIL {
                     self.tail.drain(..TAIL / 2);
+                    self.sent.iter_mut().for_each(|s| s.mark = s.mark.saturating_sub(TAIL / 2));
                 }
                 self.tail.push(b as char);
             }
@@ -148,29 +182,53 @@ mod tests {
 
     const REPORT: &[u8] = b"\x1b[<35;40;35M";
 
+    /// The screen left of the cursor.
+    fn screen(text: &'static str) -> impl Fn(usize) -> String {
+        move |_| text.to_string()
+    }
+
     #[test]
     fn a_shell_typing_reports_out_is_noticed() {
         let now = Instant::now();
         let mut echo = MouseEcho::default();
-        echo.sent(REPORT, now);
-        echo.sent(b"\x1b[<35;42;35M", now);
+        echo.sent(REPORT, true, now);
+        echo.sent(b"\x1b[<35;42;35M", true, now);
         // As zsh answers, in two reads.
-        assert_eq!(echo.output(b"\x073\x0835;4", now), None);
-        assert_eq!(echo.output(b"0;35M", now), Some(Echoed { erase: 0 }));
+        assert_eq!(echo.output(b"\x073\x0835;4", now, screen("% 35;4")), None);
+        assert_eq!(echo.output(b"0;35M", now, screen("% 35;40;35M")), Some(Echoed { erase: 0 }));
         // As a shell coloring what is typed does.
-        echo.sent(REPORT, now);
-        assert_eq!(echo.output(b"\x1b[4m3\x1b[24m\x08\x1b[4m3\x1b[4m5\x1b[24m;40;35M", now), Some(Echoed { erase: 0 }));
+        echo.sent(REPORT, true, now);
+        let colored = b"\x1b[4m3\x1b[24m\x08\x1b[4m3\x1b[4m5\x1b[24m;40;35M";
+        assert_eq!(echo.output(colored, now, screen("% 35;40;35M")), Some(Echoed { erase: 0 }));
     }
 
     #[test]
     fn a_program_that_takes_the_mouse_is_left_alone() {
         let now = Instant::now();
         let mut echo = MouseEcho::default();
-        echo.sent(REPORT, now);
-        assert_eq!(echo.output(b"\x1b[35;40H\x1b[35;40;35mhover\x1b[0m\x1b]0;35;40;35M\x07", now), None);
+        echo.sent(REPORT, true, now);
+        assert_eq!(echo.output(b"\x1b[35;40H\x1b[35;40;35mhover\x1b[0m\x1b]0;35;40;35M\x07", now, screen("hover")), None);
         // Text that was never sent, or long ago.
-        assert_eq!(echo.output(b"35;41;35M", now), None);
-        assert_eq!(echo.output(b" 35;40;35M", now + ECHO_WITHIN * 2), None);
+        assert_eq!(echo.output(b"35;41;35M", now, screen("35;41;35M")), None);
+        assert_eq!(echo.output(b" 35;40;35M", now + ECHO_WITHIN * 2, screen(" 35;40;35M")), None);
+
+        // On the screen before the report went: a diff of this file, say.
+        let mut echo = MouseEcho::default();
+        echo.output(b"\x1b[3;1H+ const REPORT = \"35;40;35M\";", now, screen(""));
+        echo.sent(REPORT, true, now);
+        // (Even with the cursor left just after it.)
+        assert_eq!(echo.output(b"\x1b[1;70H12:35\x1b[3;29H", now, screen("+ const REPORT = \"35;40;35M")), None);
+        // Drawn after it, but not where the cursor is.
+        assert_eq!(echo.output(b"\x1b[5;1H35;40;35M\x1b[20;3H", now, screen("> ")), None);
+        // The end of a longer number.
+        let mut echo = MouseEcho::default();
+        echo.sent(b"\x1b[<0;1;1M", false, now);
+        assert_eq!(echo.output(b"20;1;1M", now, screen("20;1;1M")), None);
+        // A read that ends inside a sequence waits for the rest.
+        let mut echo = MouseEcho::default();
+        echo.sent(REPORT, true, now);
+        assert_eq!(echo.output(b"35;40;35M\x1b[3", now, screen("35;40;35M")), None);
+        assert_eq!(echo.output(b"8;5;1m", now, screen("35;40;35M")), Some(Echoed { erase: 0 }));
     }
 
     #[test]
@@ -178,20 +236,38 @@ mod tests {
         let now = Instant::now();
         for said in ["/quitRead from remote host h: Connection reset by peer\r\nConnection to h closed.\r\n", "client_loop: send disconnect: Broken pipe\r\n"] {
             let mut echo = MouseEcho::default();
-            echo.sent(b"\x1b[<35;1;1M", now);
-            assert_eq!(echo.output(said.as_bytes(), now), None);
-            assert_eq!(echo.output(b"~ ssh ", now), None);
-            assert!(echo.motion_allowed(now));
-            echo.sent(REPORT, now);
-            assert!(!echo.motion_allowed(now));
-            assert_eq!(echo.output(b"\x073\x0835;40;35M", now), Some(Echoed { erase: 9 }));
+            echo.sent(b"\x1b[<35;1;1M", true, now);
+            assert_eq!(echo.output(said.as_bytes(), now, screen("")), None);
+            assert_eq!(echo.output(b"~ ssh ", now, screen("~ ssh ")), None);
+            assert!(echo.allowed(true, now));
+            echo.sent(REPORT, true, now);
+            assert!(!echo.allowed(true, now));
+            assert_eq!(echo.output(b"\x073\x0835;40;35M", now, screen("~ ssh 35;40;35M")), Some(Echoed { erase: 9 }));
         }
+        // A shell without line editing shows the escape too, and takes it as typed.
+        let mut echo = MouseEcho::default();
+        echo.output(b"Connection to h closed.\r\n$ ", now, screen("$ "));
+        echo.sent(REPORT, true, now);
+        assert_eq!(echo.output(b"^[[<35;40;35M", now, screen("$ ^[[<35;40;35M")), Some(Echoed { erase: 12 }));
+
         // No answer: tmux is alive, and gets the mouse again.
         let mut echo = MouseEcho::default();
-        echo.output(b"Connection to h closed.\r\n", now);
-        echo.sent(REPORT, now);
-        assert!(!echo.motion_allowed(now));
-        assert!(echo.motion_allowed(now + PROBE));
+        echo.output(b"Connection to h closed.\r\n", now, screen(""));
+        echo.sent(REPORT, true, now);
+        assert!(!echo.allowed(true, now));
+        assert!(echo.allowed(true, now + PROBE));
         assert!(!ssh_ended("the connection to the server was closed."));
+
+        // A press or a drag is never held back, and ends the check.
+        let mut echo = MouseEcho::default();
+        echo.output(b"Connection to h closed.\r\n", now, screen(""));
+        assert!(echo.allowed(false, now));
+        echo.sent(b"\x1b[<0;40;35M", false, now);
+        assert!(echo.allowed(true, now));
+        let mut echo = MouseEcho::default();
+        echo.output(b"Connection to h closed.\r\n", now, screen(""));
+        echo.sent(REPORT, true, now);
+        assert!(echo.allowed(false, now));
+        assert!(echo.allowed(true, now));
     }
 }
