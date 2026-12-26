@@ -34,6 +34,7 @@ use libghostty_vt::terminal::{CursorStyle, ScrollViewport};
 use libghostty_vt::Terminal;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::echo::MouseEcho;
 use crate::actions;
 use crate::config::{Config, CursorShape, Padding};
 use crate::images::{Images, Placement};
@@ -174,6 +175,8 @@ pub struct TermView {
     mouse_event: mouse::Event<'static>,
     /// A button press went to the program, so its release must follow it there.
     mouse_forwarded: bool,
+    /// Whether a shell is typing the mouse reports out instead.
+    mouse_echo: MouseEcho,
     // Filled by terminal callbacks during `vt_write`, drained right after.
     replies: Rc<RefCell<Vec<u8>>>,
     clipboard: Rc<RefCell<Option<String>>>,
@@ -360,6 +363,7 @@ impl TermView {
             mouse_encoder: mouse::Encoder::new().expect("mouse encoder"),
             mouse_event: mouse::Event::new().expect("mouse event"),
             mouse_forwarded: false,
+            mouse_echo: MouseEcho::default(),
             replies,
             clipboard,
             title_changed,
@@ -759,6 +763,22 @@ impl TermView {
         self.show(PROGRAM_LEFTOVERS_OFF);
     }
 
+    /// Turns the mouse off when what comes back shows a shell is getting it: a program
+    /// died behind another one (an ssh inside an ssh), so no `ProgramEnded` came. The
+    /// screen stays as it is: the shell has drawn its prompt on it by now.
+    fn watch_mouse_echo(&mut self, bytes: &[u8]) {
+        if !self.term.is_mouse_tracking().unwrap_or(false) {
+            self.mouse_echo.reset();
+            return;
+        }
+        let Some(echoed) = self.mouse_echo.output(bytes, Instant::now()) else { return };
+        crate::log::log!("mouse reports came back as text: mouse reports turned off");
+        self.show(PROGRAM_LEFTOVERS_OFF);
+        if echoed.erase > 0 {
+            let _ = self.cmds.send(Cmd::Input(vec![0x7f; echoed.erase]));
+        }
+    }
+
     /// The shell is gone; the pane stays to say why.
     fn close(&mut self, reason: &str, keys: &str, reconnect: bool) {
         // Whatever ran there can't turn its modes off any more.
@@ -803,6 +823,7 @@ impl TermView {
         FIRST_OUTPUT.call_once(|| crate::log::log!("first output from a shell"));
         self.term.vt_write(bytes);
         self.flush_replies();
+        self.watch_mouse_echo(bytes);
         if let Some(text) = self.clipboard.borrow_mut().take() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -1278,9 +1299,14 @@ impl TermView {
         any_pressed: bool,
     ) {
         let (Some(grid), Some(cell)) = (self.grid, self.grid_point(position)) else { return };
+        let now = Instant::now();
+        if matches!(action, mouse::Action::Motion) && !self.mouse_echo.motion_allowed(now) {
+            return;
+        }
         self.mouse_event.set_action(action).set_button(button).set_mods(mods_of(modifiers));
         let out = encode_mouse(&self.term, &mut self.mouse_encoder, &mut self.mouse_event, cell, &grid, any_pressed);
         if !out.is_empty() {
+            self.mouse_echo.sent(&out, now);
             let _ = self.cmds.send(Cmd::Input(out));
         }
     }

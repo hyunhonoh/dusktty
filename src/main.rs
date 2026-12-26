@@ -11,6 +11,7 @@ mod backend;
 mod boxes;
 mod cli;
 mod config;
+mod echo;
 mod fonts;
 mod ghostty_keys;
 mod gpu;
